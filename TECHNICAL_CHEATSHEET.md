@@ -73,8 +73,8 @@ missing_comments(id, post_id FK, user_id FK, body, created_at)
 8. **"How many users?"** — ~50–80 phones comfortable on a 3B+. Bottleneck is the per-poll `last_seen` write. Fix: 5 s poll, batch writes, gunicorn.
 9. **"Why SQLite?"** — Embedded, zero-config, WAL gives concurrent reads + atomic writes. Postgres on a 1 GB Pi is overkill.
 10. **"Is it novel?"** — Not the network tech (PirateBox 2011, Serval, Project OWL). Novel is the *package*: zero-install + warden triage + polls + dual-homed building-Wi-Fi extension at ₹3,500.
-11. **"How do photos work?"** — The phone downscales to 1000 px JPEG before upload (which also strips EXIF/GPS), the server checks the magic bytes, stores a random-named file under `uploads/missing/`, and the DB keeps only the filename. 2 MB cap, lazy-loaded thumbnails.
-12. **"What stops a malicious upload?"** — Magic-byte allowlist (JPEG/PNG/WebP only), no SVG, random 32-hex filenames, `X-Content-Type-Options: nosniff`, and a 2 MB per-photo cap.
+11. **"How do photos work?"** - The phone downscales before upload, the server accepts up to 10 MB, checks the magic bytes, re-encodes with Pillow to a 1000 px JPEG (~200 KB, EXIF/GPS stripped), stores a random-named file under `uploads/missing/`, and the DB keeps only the filename. Lazy-loaded thumbnails.
+12. **"What stops a malicious upload?"** - Magic-byte allowlist (JPEG/PNG/WebP only), no SVG, random 32-hex filenames, `X-Content-Type-Options: nosniff`, and a 10 MB request cap. Pillow re-encodes every image, so stored files are always clean JPEGs.
 
 ---
 

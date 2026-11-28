@@ -19,6 +19,7 @@ Environment variables:
 """
 import os
 import re
+import io
 import sys
 import time
 import hmac
@@ -34,6 +35,12 @@ from flask import (
     Flask, g, request, redirect, render_template,
     jsonify, make_response, session, abort, send_from_directory,
 )
+
+try:
+    from PIL import Image, ImageOps
+except ImportError:  # pragma: no cover - Pillow is installed on the Pi
+    Image = None
+    ImageOps = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.environ.get("DISASTERNET_DB") or os.path.join(BASE_DIR, "disasternet.db")
@@ -57,7 +64,9 @@ MAX_MISSING_AGE = 8
 MAX_MISSING_HEIGHT = 16
 MAX_MISSING_DESC = 400
 MAX_COMMENT = 300
-MAX_PHOTO = 2 * 1024 * 1024   # 2 MB per photo
+MAX_PHOTO = 10 * 1024 * 1024   # accept up to 10 MB, then shrink on the server
+PHOTO_MAX_DIM = 1000           # longest edge of the stored image
+PHOTO_QUALITY = 82             # JPEG quality of the stored image
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads", "missing")
 
 CATEGORIES = ("water", "food", "medical", "trapped", "other")
@@ -99,7 +108,7 @@ app = Flask(__name__)
 app.secret_key = _load_secret()
 app.config.update(
     JSON_SORT_KEYS=False,
-    MAX_CONTENT_LENGTH=6 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=12 * 1024 * 1024,
     TEMPLATES_AUTO_RELOAD=True,
     SEND_FILE_MAX_AGE_DEFAULT=0,
     SESSION_COOKIE_NAME="dn_admin_session",
@@ -251,20 +260,46 @@ def _detect_image(head):
 
 
 def save_photo(storage):
-    """Validate an uploaded image by its magic bytes and store it on disk."""
+    """Validate an uploaded image, shrink it, and store it on disk.
+
+    Accepts up to 10 MB from the phone, then re-encodes to a ~1000 px JPEG.
+    Re-encoding also strips EXIF/GPS metadata.
+    """
     if storage is None or not storage.filename:
         return ""
     data = storage.read(MAX_PHOTO + 1)
     if len(data) > MAX_PHOTO:
-        raise ValueError("photo is larger than 2 MB")
-    ext = _detect_image(data[:16])
-    if ext is None:
+        raise ValueError("photo is larger than 10 MB")
+    if _detect_image(data[:16]) is None:
         raise ValueError("photo must be a JPEG, PNG or WebP image")
+
     os.makedirs(UPLOAD_DIR, exist_ok=True)
-    name = uuid.uuid4().hex + "." + ext
+    name = uuid.uuid4().hex + ".jpg"
     path = os.path.join(UPLOAD_DIR, name)
-    with open(path, "wb") as fh:
-        fh.write(data)
+
+    if Image is None:
+        # No Pillow: store the original bytes under the detected extension.
+        ext = _detect_image(data[:16])
+        name = uuid.uuid4().hex + "." + ext
+        path = os.path.join(UPLOAD_DIR, name)
+        with open(path, "wb") as fh:
+            fh.write(data)
+    else:
+        try:
+            with Image.open(io.BytesIO(data)) as img:
+                img = ImageOps.exif_transpose(img)
+                if img.mode in ("RGBA", "LA", "P"):
+                    img = img.convert("RGBA")
+                    bg = Image.new("RGB", img.size, (255, 255, 255))
+                    bg.paste(img, mask=img.split()[-1])
+                    img = bg
+                elif img.mode != "RGB":
+                    img = img.convert("RGB")
+                img.thumbnail((PHOTO_MAX_DIM, PHOTO_MAX_DIM), Image.LANCZOS)
+                img.save(path, "JPEG", quality=PHOTO_QUALITY, optimize=True)
+        except Exception:
+            raise ValueError("photo could not be read — try a JPEG or PNG")
+
     os.chmod(path, 0o644)
     return name
 
@@ -344,7 +379,7 @@ def not_found(_e):
 def limit_body():
     """Only the photo endpoint may send a large body."""
     length = request.content_length or 0
-    if length > 6 * 1024 * 1024:
+    if length > 12 * 1024 * 1024:
         return jsonify(error="payload too large"), 413
     if request.path != "/api/missing" and length > 32 * 1024:
         return jsonify(error="payload too large"), 413

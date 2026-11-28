@@ -24,6 +24,7 @@ let seenReqSig = "";
 let toastTimer = null;
 let missingSig = "";
 let photoBlob = null;
+let photoJob = null;
 let previewUrl = null;
 
 /* --------------------------------------------------------------- helpers */
@@ -357,6 +358,9 @@ function closeMissingForm() {
   const form = $("#missing-form-el");
   if (form) form.reset();
   photoBlob = null;
+  photoJob = null;
+  const hint = $("#missing-photo-hint");
+  if (hint) hint.textContent = "";
   const prev = $("#missing-preview");
   if (prev) { prev.classList.add("hidden"); prev.removeAttribute("src"); }
   if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
@@ -373,21 +377,54 @@ function loadImageFile(file) {
 }
 
 /* Shrink on the phone before upload: smaller file, no EXIF/GPS left in it. */
-async function downscaleImage(file, maxDim = 1000, quality = 0.82) {
-  try {
-    const img = await loadImageFile(file);
-    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-    const w = Math.max(1, Math.round(img.width * scale));
-    const h = Math.max(1, Math.round(img.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
-    return blob || file;
-  } catch (_) {
-    return file;
+async function downscaleImage(file, maxDim = 1200, quality = 0.82, attempt = 0) {
+  let src = null;
+  if (window.createImageBitmap) {
+    try { src = await createImageBitmap(file); } catch (_) { src = null; }
   }
+  if (!src) src = await loadImageFile(file);
+
+  const sw = src.width || src.naturalWidth || 0;
+  const sh = src.height || src.naturalHeight || 0;
+  if (!sw || !sh) throw new Error("bad image");
+
+  const scale = Math.min(1, maxDim / Math.max(sw, sh));
+  const w = Math.max(1, Math.round(sw * scale));
+  const h = Math.max(1, Math.round(sh * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("no canvas");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(src, 0, 0, w, h);
+  if (src.close) src.close();
+
+  const blob = await new Promise((resolve) => {
+    if (canvas.toBlob) {
+      canvas.toBlob(resolve, "image/jpeg", quality);
+    } else {
+      try { resolve(dataUrlToBlob(canvas.toDataURL("image/jpeg", quality))); }
+      catch (_) { resolve(null); }
+    }
+  });
+  if (!blob) throw new Error("encode failed");
+
+  // Still large? Try a smaller pass.
+  if (blob.size > 1.6 * 1024 * 1024 && attempt < 2) {
+    return downscaleImage(file, Math.max(700, Math.round(maxDim * 0.7)), 0.7, attempt + 1);
+  }
+  return blob;
+}
+
+function dataUrlToBlob(dataUrl) {
+  const [head, b64] = dataUrl.split(",");
+  const mime = (head.match(/:(.*?);/) || [])[1] || "image/jpeg";
+  const bin = atob(b64);
+  const arr = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  return new Blob([arr], { type: mime });
 }
 
 async function submitMissing(ev) {
@@ -402,21 +439,34 @@ async function submitMissing(ev) {
   fd.append("height", form.querySelector('input[name="height"]').value.trim());
   fd.append("description", form.querySelector('textarea[name="description"]').value.trim());
 
-  let blob = photoBlob;
   const fileInput = $("#missing-photo");
-  if (!blob && fileInput && fileInput.files && fileInput.files[0]) blob = fileInput.files[0];
-  if (blob) fd.append("photo", blob, "photo.jpg");
+  const file = fileInput && fileInput.files && fileInput.files[0];
 
   const btn = form.querySelector('button[type="submit"]');
   if (btn) { btn.disabled = true; btn.textContent = "Posting…"; }
   try {
+    let blob = photoBlob;
+    if (photoJob) {
+      try { blob = await photoJob; } catch (_) { blob = null; }
+    }
+    if (!blob && file) blob = file;
+    if (blob) fd.append("photo", blob, "photo.jpg");
+
     const res = await fetch("/api/missing", { method: "POST", body: fd });
-    if (!res.ok) throw new Error();
+    if (!res.ok) {
+      let msg = "Could not post — try again";
+      try {
+        const data = await res.json();
+        if (data && data.error) msg = data.error;
+      } catch (_) { /* keep default */ }
+      toast(msg);
+      return;
+    }
     toast("Missing-person post created");
     closeMissingForm();
     poll();
   } catch (_) {
-    toast("Could not post — try again");
+    toast("Could not post — check the Wi-Fi and try again");
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Post"; }
   }
@@ -629,14 +679,38 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   const photoInput = $("#missing-photo");
   if (photoInput) {
-    photoInput.addEventListener("change", async () => {
+    photoInput.addEventListener("change", () => {
       const file = photoInput.files && photoInput.files[0];
-      if (!file) return;
+      const hint = $("#missing-photo-hint");
+      photoBlob = null;
+      photoJob = null;
+      if (!file) {
+        if (hint) hint.textContent = "";
+        return;
+      }
+      if (/hei[cf]/i.test(file.type || "") || /\.(heic|heif)$/i.test(file.name || "")) {
+        if (hint) {
+          hint.textContent = "HEIC photos aren't supported — set the camera to " +
+            "\"Most Compatible\" or pick a JPEG/PNG.";
+        }
+        return;
+      }
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       previewUrl = URL.createObjectURL(file);
       const prev = $("#missing-preview");
       if (prev) { prev.src = previewUrl; prev.classList.remove("hidden"); }
-      photoBlob = await downscaleImage(file);
+      if (hint) hint.textContent = "Preparing photo…";
+
+      photoJob = downscaleImage(file)
+        .then((blob) => {
+          photoBlob = blob;
+          if (hint) hint.textContent = "Photo ready (" + Math.round(blob.size / 1024) + " KB)";
+          return blob;
+        })
+        .catch(() => {
+          if (hint) hint.textContent = "Sending the original photo";
+          return null;
+        });
     });
   }
   const lightbox = $("#lightbox");

@@ -137,7 +137,7 @@ sudo ./install.sh --hotspot  # app + access point
 |---|---|
 | `/opt/disasternet/app.py` | Flask app |
 | `/opt/disasternet/disasternet.db` | SQLite data |
-| `/opt/disasternet/uploads/missing/` | missing-person photos (JPEG/PNG/WebP, max 2 MB) |
+| `/opt/disasternet/uploads/missing/` | missing-person photos (stored as ~1000 px JPEG) |
 | `/etc/systemd/system/disasternet.service` | autostart, runs as `aditya` |
 | `/etc/NetworkManager/dnsmasq-shared.d/90-disasternet-dns.conf` | wildcard DNS for the portal |
 | `/usr/local/sbin/disasternet-hotspot` | bring the AP up |
@@ -152,7 +152,9 @@ sudo ./install.sh --hotspot  # app + access point
 - Flask's built-in server; fine for dozens of clients, use gunicorn before scaling.
 - Missing-person photos live on disk under `/opt/disasternet/uploads/missing/`,
   so a database-only backup will not include them. Back up that folder too.
-- Photos are re-encoded by the phone before upload (max 1000 px, ~200 KB), which
-  also strips EXIF/GPS. The server still caps each upload at 2 MB.
+- Photos are downscaled by the phone before upload, then re-encoded by the server
+  with Pillow to a 1000 px JPEG (~200 KB). Re-encoding strips EXIF/GPS. Uploads
+  up to 10 MB are accepted (phones sometimes send the full-resolution original),
+  and anything that is not JPEG/PNG/WebP is rejected.
 - iOS may skip the portal sheet on a re-join. A printed QR code to
   `http://10.42.0.1/` is the reliable fallback.
