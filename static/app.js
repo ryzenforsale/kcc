@@ -44,6 +44,33 @@ function timeAgo(iso) {
   return Math.floor(secs / 86400) + "d ago";
 }
 
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+/* Local clock time, e.g. "1:45 pm" */
+function fmtClock(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  let h = d.getHours();
+  const ampm = h >= 12 ? "pm" : "am";
+  h = h % 12 || 12;
+  return `${h}:${pad2(d.getMinutes())} ${ampm}`;
+}
+
+/* Local calendar date, e.g. "2/12/2026" (day/month/year) */
+function fmtDate(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+}
+
+function refreshAgoTimes() {
+  document.querySelectorAll(".meta .ago[data-created]").forEach((node) => {
+    node.textContent = timeAgo(node.dataset.created);
+  });
+}
+
 function showStatus(show) {
   const box = $("#chat-status");
   if (box) box.classList.toggle("hidden", !show);
@@ -61,9 +88,14 @@ function appendMessages(list) {
     const mine = me && m.name === me.name;
     const wrap = el("div", "msg" + (mine ? " mine" : ""));
     const meta = el("div", "meta");
-    meta.textContent = mine
-      ? "You"
-      : (m.name === "Warden" ? "🛡️ Warden" : `${m.name} · Rm ${m.room}`);
+    const who = el("span", "who",
+      mine ? "You"
+           : (m.name === "Warden" ? "🛡️ Warden" : `${m.name} · Rm ${m.room}`));
+    const when = el("span", "when");
+    const agoSpan = el("span", "ago", timeAgo(m.created_at));
+    agoSpan.dataset.created = m.created_at;
+    when.append(agoSpan, document.createTextNode(` · ${fmtClock(m.created_at)} · ${fmtDate(m.created_at)}`));
+    meta.append(who, document.createTextNode(" "), when);
     const bubble = el("div", "bubble", m.body);
     wrap.append(meta, bubble);
     box.append(wrap);
@@ -361,4 +393,5 @@ document.addEventListener("DOMContentLoaded", () => {
   buildCatGrid();
   chatForm.addEventListener("submit", sendMessage);
   startPolling();
+  setInterval(refreshAgoTimes, 30000);
 });

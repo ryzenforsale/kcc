@@ -136,8 +136,17 @@
 }
 .amsg { max-width: 88%; }
 .amsg.warden { align-self: flex-end; }
-.ameta { font-size: 11px; color: var(--muted); margin-bottom: 2px; }
-.amsg.warden .ameta { text-align: right; color: #7db3ff; }
+.ameta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  align-items: baseline;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.amsg.warden .ameta { justify-content: flex-end; color: #7db3ff; }
+.ameta .when { opacity: .85; white-space: nowrap; }
 .abody {
   padding: 8px 12px;
   border-radius: 12px;

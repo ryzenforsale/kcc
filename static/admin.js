@@ -42,6 +42,31 @@ function ago(iso) {
   return Math.floor(secs / 86400) + "d ago";
 }
 
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function fmtClock(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  let h = d.getHours();
+  const ampm = h >= 12 ? "pm" : "am";
+  h = h % 12 || 12;
+  return `${h}:${pad2(d.getMinutes())} ${ampm}`;
+}
+
+function fmtDate(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+}
+
+function refreshAgoTimes() {
+  document.querySelectorAll(".ameta .ago[data-created]").forEach((node) => {
+    node.textContent = ago(node.dataset.created);
+  });
+}
+
 function initTabs() {
   document.querySelectorAll("#subtabs button").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -137,8 +162,15 @@ function renderChat(list) {
     if (m.id <= lastChatId) continue;
     lastChatId = m.id;
     const wrap = el("div", "amsg" + (m.is_system ? " warden" : ""));
-    const who = m.is_system ? "🛡️ Warden (you)" : `${m.name} · Rm ${m.room}`;
-    wrap.append(el("div", "ameta", who), el("div", "abody", m.body));
+    const meta = el("div", "ameta");
+    const who = el("span", "who",
+      m.is_system ? "🛡️ Warden (you)" : `${m.name} · Rm ${m.room}`);
+    const when = el("span", "when");
+    const agoSpan = el("span", "ago", ago(m.created_at));
+    agoSpan.dataset.created = m.created_at;
+    when.append(agoSpan, document.createTextNode(` · ${fmtClock(m.created_at)} · ${fmtDate(m.created_at)}`));
+    meta.append(who, document.createTextNode(" "), when);
+    wrap.append(meta, el("div", "abody", m.body));
     box.append(wrap);
   }
   if (nearBottom) box.scrollTop = box.scrollHeight;
@@ -257,4 +289,5 @@ document.addEventListener("DOMContentLoaded", () => {
 
   poll();
   setInterval(poll, 2000);
+  setInterval(refreshAgoTimes, 30000);
 });

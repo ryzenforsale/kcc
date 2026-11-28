@@ -134,8 +134,17 @@ main { flex: 1; min-height: 0; position: relative; }
 
 .msg { max-width: 84%; align-self: flex-start; }
 .msg.mine { align-self: flex-end; }
-.msg .meta { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
-.msg.mine .meta { text-align: right; }
+.msg .meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  align-items: baseline;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.msg.mine .meta { justify-content: flex-end; }
+.msg .meta .when { opacity: .85; white-space: nowrap; }
 .msg .bubble {
   padding: 9px 13px;
   border-radius: var(--radius);
