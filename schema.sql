@@ -60,3 +60,29 @@ CREATE TABLE IF NOT EXISTS announcement_responses (
     created_at      TEXT    NOT NULL,
     UNIQUE (announcement_id, user_id)
 );
+
+-- Missing-person reports (photo is stored as a filename in uploads/missing/)
+CREATE TABLE IF NOT EXISTS missing_posts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id      INTEGER NOT NULL REFERENCES users(id),
+    name         TEXT    NOT NULL,
+    age          TEXT    NOT NULL DEFAULT '',
+    height       TEXT    NOT NULL DEFAULT '',
+    description  TEXT    NOT NULL DEFAULT '',
+    photo        TEXT    NOT NULL DEFAULT '',
+    status       TEXT    NOT NULL DEFAULT 'open',   -- open | found
+    created_at   TEXT    NOT NULL,
+    resolved_by  INTEGER REFERENCES users(id),
+    resolved_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_missing_status ON missing_posts(status);
+
+-- Community information comments on a missing-person post
+CREATE TABLE IF NOT EXISTS missing_comments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    post_id     INTEGER NOT NULL REFERENCES missing_posts(id),
+    user_id     INTEGER NOT NULL REFERENCES users(id),
+    body        TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_missing_comments_post ON missing_comments(post_id);

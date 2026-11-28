@@ -18,9 +18,11 @@ Environment variables:
     DISASTERNET_SECRET      cookie signing secret (auto-generated if absent)
 """
 import os
+import re
 import sys
 import time
 import hmac
+import uuid
 import shutil
 import sqlite3
 import secrets
@@ -30,7 +32,7 @@ from functools import wraps
 
 from flask import (
     Flask, g, request, redirect, render_template,
-    jsonify, make_response, session,
+    jsonify, make_response, session, abort, send_from_directory,
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +50,15 @@ MAX_NAME = 24
 MAX_ROOM = 16
 MAX_ALERT = 300
 ALERT_WINDOW_MIN = 20          # how long an unanswered alert keeps being delivered
+
+# Missing-person reports
+MAX_MISSING_NAME = 60
+MAX_MISSING_AGE = 8
+MAX_MISSING_HEIGHT = 16
+MAX_MISSING_DESC = 400
+MAX_COMMENT = 300
+MAX_PHOTO = 2 * 1024 * 1024   # 2 MB per photo
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads", "missing")
 
 CATEGORIES = ("water", "food", "medical", "trapped", "other")
 PRIORITY = {"trapped": 0, "medical": 1, "water": 2, "food": 3, "other": 4}
@@ -88,7 +99,7 @@ app = Flask(__name__)
 app.secret_key = _load_secret()
 app.config.update(
     JSON_SORT_KEYS=False,
-    MAX_CONTENT_LENGTH=64 * 1024,
+    MAX_CONTENT_LENGTH=6 * 1024 * 1024,
     TEMPLATES_AUTO_RELOAD=True,
     SEND_FILE_MAX_AGE_DEFAULT=0,
     SESSION_COOKIE_NAME="dn_admin_session",
@@ -98,6 +109,7 @@ app.config.update(
 )
 
 _last_post = {}
+_last_comment = {}
 _login_fails = {}
 _dev_cache = {"t": 0.0, "v": None}
 
@@ -155,6 +167,12 @@ def init_db():
             )
         conn.commit()
     os.chmod(DB_PATH, 0o600)
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    try:
+        os.chmod(os.path.dirname(UPLOAD_DIR), 0o755)
+        os.chmod(UPLOAD_DIR, 0o755)
+    except OSError:
+        pass
 
 
 # ------------------------------------------------------------------------ auth
@@ -221,6 +239,70 @@ def pending_alerts(conn, user_id):
     return [dict(r) for r in rows]
 
 
+def _detect_image(head):
+    """Return a file extension for a known image magic number, else None."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def save_photo(storage):
+    """Validate an uploaded image by its magic bytes and store it on disk."""
+    if storage is None or not storage.filename:
+        return ""
+    data = storage.read(MAX_PHOTO + 1)
+    if len(data) > MAX_PHOTO:
+        raise ValueError("photo is larger than 2 MB")
+    ext = _detect_image(data[:16])
+    if ext is None:
+        raise ValueError("photo must be a JPEG, PNG or WebP image")
+    os.makedirs(UPLOAD_DIR, exist_ok=True)
+    name = uuid.uuid4().hex + "." + ext
+    path = os.path.join(UPLOAD_DIR, name)
+    with open(path, "wb") as fh:
+        fh.write(data)
+    os.chmod(path, 0o644)
+    return name
+
+
+def missing_posts(conn, limit=100, include_resolved=False):
+    """Posts plus their community comments, newest first."""
+    where = "" if include_resolved else "WHERE p.status != 'found'"
+    rows = conn.execute(
+        f"""SELECT p.id, p.name, p.age, p.height, p.description, p.photo,
+                   p.status, p.created_at, p.resolved_at,
+                   p.user_id AS reporter_id, u.name AS reporter, u.room AS reporter_room
+              FROM missing_posts p JOIN users u ON u.id = p.user_id
+              {where}
+             ORDER BY (p.status = 'open') DESC, p.id DESC
+             LIMIT ?""",
+        (limit,),
+    ).fetchall()
+    posts = [dict(r) for r in rows]
+    if not posts:
+        return posts
+
+    marks = ",".join("?" * len(posts))
+    comments = conn.execute(
+        f"""SELECT c.id, c.post_id, c.body, c.created_at,
+                   u.name, u.room, u.is_system
+              FROM missing_comments c JOIN users u ON u.id = c.user_id
+             WHERE c.post_id IN ({marks})
+             ORDER BY c.id ASC""",
+        [p["id"] for p in posts],
+    ).fetchall()
+    by_post = {}
+    for c in comments:
+        by_post.setdefault(c["post_id"], []).append(dict(c))
+    for p in posts:
+        p["comments"] = by_post.get(p["id"], [])[-50:]
+    return posts
+
+
 def wifi_client_count():
     """Number of devices associated with the hotspot. Needs CAP_NET_ADMIN."""
     now = time.time()
@@ -256,6 +338,17 @@ def not_found(_e):
     if CAPTIVE and "text/html" in request.headers.get("Accept", ""):
         return redirect(PORTAL_URL, code=302)
     return jsonify(error="not found"), 404
+
+
+@app.before_request
+def limit_body():
+    """Only the photo endpoint may send a large body."""
+    length = request.content_length or 0
+    if length > 6 * 1024 * 1024:
+        return jsonify(error="payload too large"), 413
+    if request.path != "/api/missing" and length > 32 * 1024:
+        return jsonify(error="payload too large"), 413
+    return None
 
 
 # ------------------------------------------------------------------ user routes
@@ -346,6 +439,7 @@ def api_state():
         messages=[dict(m) for m in messages],
         requests=[dict(r) for r in requests_rows],
         alerts=pending_alerts(conn, user["id"]),
+        missing=missing_posts(conn),
     )
 
 
@@ -426,6 +520,73 @@ def api_done(req_id):
     conn.commit()
     if cur.rowcount == 0:
         return jsonify(error="already done"), 409
+    return jsonify(ok=True)
+
+
+# --------------------------------------------------------- missing persons
+
+@app.get("/uploads/missing/<path:name>")
+def missing_photo(name):
+    if not re.fullmatch(r"[a-f0-9]{32}\.(?:jpg|png|webp)", name):
+        abort(404)
+    resp = send_from_directory(UPLOAD_DIR, name, max_age=31536000)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Content-Disposition"] = "inline"
+    return resp
+
+
+@app.post("/api/missing")
+def api_missing_create():
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    name = clean(request.form.get("name"), MAX_MISSING_NAME)
+    if not name:
+        return jsonify(error="name required"), 400
+    age = clean(request.form.get("age"), MAX_MISSING_AGE)
+    height = clean(request.form.get("height"), MAX_MISSING_HEIGHT)
+    description = clean(request.form.get("description"), MAX_MISSING_DESC)
+
+    try:
+        photo = save_photo(request.files.get("photo"))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    conn = db()
+    cur = conn.execute(
+        """INSERT INTO missing_posts
+               (user_id, name, age, height, description, photo, status, created_at)
+           VALUES (?,?,?,?,?,?, 'open', ?)""",
+        (user["id"], name, age, height, description, photo, now_iso()),
+    )
+    conn.commit()
+    return jsonify(ok=True, id=cur.lastrowid)
+
+
+@app.post("/api/missing/<int:post_id>/comment")
+def api_missing_comment(post_id):
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    data = request.get_json(silent=True) or request.form
+    body = clean(data.get("body"), MAX_COMMENT)
+    if not body:
+        return jsonify(error="empty"), 400
+
+    conn = db()
+    if conn.execute("SELECT 1 FROM missing_posts WHERE id = ?", (post_id,)).fetchone() is None:
+        return jsonify(error="no such post"), 404
+    if time.time() - _last_comment.get(user["id"], 0) < 2.0:
+        return jsonify(error="slow down"), 429
+    _last_comment[user["id"]] = time.time()
+
+    conn.execute(
+        "INSERT INTO missing_comments (post_id, user_id, body, created_at) VALUES (?,?,?,?)",
+        (post_id, user["id"], body, now_iso()),
+    )
+    conn.commit()
     return jsonify(ok=True)
 
 
@@ -622,6 +783,7 @@ def api_admin_state():
         requests=requests_rows,
         messages=messages,
         alerts=alerts,
+        missing=missing_posts(conn, limit=200, include_resolved=True),
     )
 
 
@@ -674,6 +836,44 @@ def api_admin_done(req_id):
         """UPDATE requests SET status='done', done_by=?, done_at=?
             WHERE id=? AND status != 'done'""",
         (sid, now_iso(), req_id),
+    )
+    conn.commit()
+    return jsonify(ok=cur.rowcount > 0)
+
+
+@app.post("/api/admin/missing/<int:post_id>/comment")
+@admin_api_required
+def api_admin_missing_comment(post_id):
+    data = request.get_json(silent=True) or request.form
+    body = clean(data.get("body"), MAX_COMMENT)
+    if not body:
+        return jsonify(error="empty"), 400
+
+    conn = db()
+    if conn.execute("SELECT 1 FROM missing_posts WHERE id = ?", (post_id,)).fetchone() is None:
+        return jsonify(error="no such post"), 404
+    sid = system_user_id()
+    if sid is None:
+        return jsonify(error="no warden account"), 500
+
+    conn.execute(
+        "INSERT INTO missing_comments (post_id, user_id, body, created_at) VALUES (?,?,?,?)",
+        (post_id, sid, body, now_iso()),
+    )
+    conn.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/admin/missing/<int:post_id>/found")
+@admin_api_required
+def api_admin_missing_found(post_id):
+    conn = db()
+    sid = system_user_id()
+    cur = conn.execute(
+        """UPDATE missing_posts
+              SET status='found', resolved_by=?, resolved_at=?
+            WHERE id=? AND status != 'found'""",
+        (sid, now_iso(), post_id),
     )
     conn.commit()
     return jsonify(ok=cur.rowcount > 0)

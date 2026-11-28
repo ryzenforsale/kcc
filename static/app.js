@@ -22,6 +22,9 @@ let sinceMsg = 0;
 let pollTimer = null;
 let seenReqSig = "";
 let toastTimer = null;
+let missingSig = "";
+let photoBlob = null;
+let previewUrl = null;
 
 /* --------------------------------------------------------------- helpers */
 
@@ -66,7 +69,7 @@ function fmtDate(iso) {
 }
 
 function refreshAgoTimes() {
-  document.querySelectorAll(".meta .ago[data-created]").forEach((node) => {
+  document.querySelectorAll(".ago[data-created]").forEach((node) => {
     node.textContent = timeAgo(node.dataset.created);
   });
 }
@@ -217,6 +220,224 @@ function renderRequests(list) {
   }
 }
 
+/* --------------------------------------------------------------- missing */
+
+function renderMissing(list) {
+  const box = $("#missing-feed");
+  if (!box) return;
+
+  const sig = JSON.stringify(list.map((p) => [p.id, p.status, p.comments.length]));
+  if (sig === missingSig) return;
+
+  // keep a half-typed comment and focus across refreshes
+  const drafts = {};
+  let focusedPost = null;
+  box.querySelectorAll(".mpost").forEach((card) => {
+    const input = card.querySelector(".mcomment-form input");
+    if (input && input.value) drafts[card.dataset.id] = input.value;
+    if (input && document.activeElement === input) focusedPost = card.dataset.id;
+  });
+  missingSig = sig;
+
+  box.textContent = "";
+  if (!list.length) {
+    box.append(el("div", "empty", "No missing-person reports yet."));
+    return;
+  }
+  for (const p of list) box.append(missingCard(p, drafts[p.id] || ""));
+
+  if (focusedPost) {
+    const input = box.querySelector(`.mpost[data-id="${focusedPost}"] .mcomment-form input`);
+    if (input) { input.value = drafts[focusedPost] || ""; input.focus(); }
+  }
+}
+
+function missingCard(p, draft) {
+  const card = el("article", "mpost" + (p.status === "found" ? " found" : ""));
+  card.dataset.id = String(p.id);
+
+  const head = el("div", "mpost-head");
+  head.append(
+    el("span", "mname", p.name),
+    el("span", "mtag " + p.status, p.status === "found" ? "found ✅" : "missing")
+  );
+  card.append(head);
+
+  const facts = [];
+  if (p.age) facts.push("Age " + p.age);
+  if (p.height) facts.push("Height " + p.height);
+  facts.push("Reported by " + p.reporter + " · Rm " + p.reporter_room);
+  card.append(el("div", "mfacts", facts.join(" · ")));
+
+  if (p.photo) {
+    const img = el("img", "mphoto");
+    img.src = "/uploads/missing/" + p.photo;
+    img.alt = "Photo of " + p.name;
+    img.loading = "lazy";
+    img.addEventListener("click", () => openLightbox(img.src));
+    card.append(img);
+  }
+
+  if (p.description) card.append(el("div", "mdesc", p.description));
+
+  const when = el("div", "mwhen");
+  const agoSpan = el("span", "ago", timeAgo(p.created_at));
+  agoSpan.dataset.created = p.created_at;
+  when.append(agoSpan, document.createTextNode(
+    " · " + fmtClock(p.created_at) + " · " + fmtDate(p.created_at)));
+  card.append(when);
+
+  const comments = el("div", "mcomments");
+  if (p.comments.length) {
+    for (const c of p.comments) {
+      const row = el("div", "mcomment" + (c.is_system ? " warden" : ""));
+      const meta = el("div", "mcmeta");
+      const cAgo = el("span", "ago", timeAgo(c.created_at));
+      cAgo.dataset.created = c.created_at;
+      meta.append(
+        el("span", "mcwho", c.is_system ? "🛡️ Warden" : c.name + " · Rm " + c.room),
+        document.createTextNode(" "),
+        cAgo
+      );
+      row.append(meta, el("div", "mcbody", c.body));
+      comments.append(row);
+    }
+  } else {
+    comments.append(el("div", "mempty", "No information yet. Add what you know."));
+  }
+  card.append(comments);
+
+  if (p.status !== "found") {
+    const form = el("form", "mcomment-form");
+    const input = el("input");
+    input.maxLength = 300;
+    input.placeholder = "I have information…";
+    if (draft) input.value = draft;
+    const send = el("button", "mcomment-send", "Send");
+    form.append(input, send);
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      const ok = await postMissingComment(p.id, text);
+      if (ok) input.value = "";
+      else toast("Could not post comment");
+    });
+    card.append(form);
+  }
+  return card;
+}
+
+async function postMissingComment(postId, body) {
+  try {
+    const res = await fetch(`/api/missing/${postId}/comment`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ body }),
+    });
+    if (!res.ok) return false;
+    poll();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function openMissingForm() {
+  const sheet = $("#missing-form");
+  if (!sheet) return;
+  sheet.classList.remove("hidden");
+  const name = sheet.querySelector('input[name="name"]');
+  if (name) name.focus();
+}
+
+function closeMissingForm() {
+  const sheet = $("#missing-form");
+  if (sheet) sheet.classList.add("hidden");
+  const form = $("#missing-form-el");
+  if (form) form.reset();
+  photoBlob = null;
+  const prev = $("#missing-preview");
+  if (prev) { prev.classList.add("hidden"); prev.removeAttribute("src"); }
+  if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
+}
+
+function loadImageFile(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); resolve(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error("bad image")); };
+    img.src = url;
+  });
+}
+
+/* Shrink on the phone before upload: smaller file, no EXIF/GPS left in it. */
+async function downscaleImage(file, maxDim = 1000, quality = 0.82) {
+  try {
+    const img = await loadImageFile(file);
+    const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+    const blob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
+    return blob || file;
+  } catch (_) {
+    return file;
+  }
+}
+
+async function submitMissing(ev) {
+  ev.preventDefault();
+  const form = ev.target;
+  const name = form.querySelector('input[name="name"]').value.trim();
+  if (!name) { toast("Name is required"); return; }
+
+  const fd = new FormData();
+  fd.append("name", name);
+  fd.append("age", form.querySelector('input[name="age"]').value.trim());
+  fd.append("height", form.querySelector('input[name="height"]').value.trim());
+  fd.append("description", form.querySelector('textarea[name="description"]').value.trim());
+
+  let blob = photoBlob;
+  const fileInput = $("#missing-photo");
+  if (!blob && fileInput && fileInput.files && fileInput.files[0]) blob = fileInput.files[0];
+  if (blob) fd.append("photo", blob, "photo.jpg");
+
+  const btn = form.querySelector('button[type="submit"]');
+  if (btn) { btn.disabled = true; btn.textContent = "Posting…"; }
+  try {
+    const res = await fetch("/api/missing", { method: "POST", body: fd });
+    if (!res.ok) throw new Error();
+    toast("Missing-person post created");
+    closeMissingForm();
+    poll();
+  } catch (_) {
+    toast("Could not post — try again");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Post"; }
+  }
+}
+
+function openLightbox(src) {
+  const lb = $("#lightbox");
+  if (!lb) return;
+  const img = lb.querySelector("img");
+  if (img) img.src = src;
+  lb.classList.remove("hidden");
+}
+
+function closeLightbox() {
+  const lb = $("#lightbox");
+  if (!lb) return;
+  lb.classList.add("hidden");
+  const img = lb.querySelector("img");
+  if (img) img.removeAttribute("src");
+}
+
 /* ------------------------------------------------------------------ state */
 
 async function poll() {
@@ -233,6 +454,7 @@ async function poll() {
 
     if (data.messages.length) appendMessages(data.messages);
     renderRequests(data.requests);
+    renderMissing(data.missing || []);
     handleAlerts(data.alerts || []);
 
     const online = $("#online-count");
@@ -392,6 +614,34 @@ document.addEventListener("DOMContentLoaded", () => {
   initTabs();
   buildCatGrid();
   chatForm.addEventListener("submit", sendMessage);
+
+  const missingNew = $("#missing-new");
+  if (missingNew) missingNew.addEventListener("click", openMissingForm);
+  const missingCancel = $("#missing-cancel");
+  if (missingCancel) missingCancel.addEventListener("click", closeMissingForm);
+  const missingForm = $("#missing-form-el");
+  if (missingForm) missingForm.addEventListener("submit", submitMissing);
+  const sheet = $("#missing-form");
+  if (sheet) {
+    sheet.addEventListener("click", (ev) => {
+      if (ev.target === sheet) closeMissingForm();
+    });
+  }
+  const photoInput = $("#missing-photo");
+  if (photoInput) {
+    photoInput.addEventListener("change", async () => {
+      const file = photoInput.files && photoInput.files[0];
+      if (!file) return;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(file);
+      const prev = $("#missing-preview");
+      if (prev) { prev.src = previewUrl; prev.classList.remove("hidden"); }
+      photoBlob = await downscaleImage(file);
+    });
+  }
+  const lightbox = $("#lightbox");
+  if (lightbox) lightbox.addEventListener("click", closeLightbox);
+
   startPolling();
   setInterval(refreshAgoTimes, 30000);
 });

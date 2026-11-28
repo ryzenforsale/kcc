@@ -21,6 +21,7 @@ let lastChatId = 0;
 let peopleSig = "";
 let sosSig = "";
 let alertSig = "";
+let missingSig = "";
 let toastTimer = null;
 
 function toast(text) {
@@ -62,7 +63,7 @@ function fmtDate(iso) {
 }
 
 function refreshAgoTimes() {
-  document.querySelectorAll(".ameta .ago[data-created]").forEach((node) => {
+  document.querySelectorAll(".ago[data-created]").forEach((node) => {
     node.textContent = ago(node.dataset.created);
   });
 }
@@ -213,6 +214,107 @@ function renderAlerts(list) {
   }
 }
 
+/* --------------------------------------------------------------- missing */
+
+function renderMissing(list) {
+  const box = $("#amissing");
+  if (!box) return;
+
+  const sig = JSON.stringify(list.map((p) => [p.id, p.status, p.comments.length]));
+  if (sig === missingSig) return;
+
+  const drafts = {};
+  let focusedPost = null;
+  box.querySelectorAll(".mcard").forEach((card) => {
+    const input = card.querySelector(".mcard-form input");
+    if (input && input.value) drafts[card.dataset.id] = input.value;
+    if (input && document.activeElement === input) focusedPost = card.dataset.id;
+  });
+  missingSig = sig;
+
+  box.textContent = "";
+  if (!list.length) {
+    box.append(el("div", "empty", "No missing-person reports yet."));
+    return;
+  }
+  for (const p of list) box.append(missingAdminCard(p, drafts[p.id] || ""));
+
+  if (focusedPost) {
+    const input = box.querySelector(`.mcard[data-id="${focusedPost}"] .mcard-form input`);
+    if (input) { input.value = drafts[focusedPost] || ""; input.focus(); }
+  }
+}
+
+function missingAdminCard(p, draft) {
+  const card = el("div", "mcard" + (p.status === "found" ? " found" : ""));
+  card.dataset.id = String(p.id);
+
+  const head = el("div", "mcard-head");
+  head.append(
+    el("span", "mcard-name", p.name),
+    el("span", "mcard-tag " + p.status, p.status === "found" ? "found ✅" : "missing")
+  );
+  card.append(head);
+
+  const facts = [];
+  if (p.age) facts.push("Age " + p.age);
+  if (p.height) facts.push("Height " + p.height);
+  facts.push("By " + p.reporter + " · Rm " + p.reporter_room);
+  card.append(el("div", "mcard-facts", facts.join(" · ")));
+
+  if (p.photo) {
+    const img = el("img", "mcard-photo");
+    img.src = "/uploads/missing/" + p.photo;
+    img.alt = "Photo of " + p.name;
+    img.loading = "lazy";
+    card.append(img);
+  }
+
+  if (p.description) card.append(el("div", "mcard-desc", p.description));
+
+  const when = el("div", "mcard-when");
+  const agoSpan = el("span", "ago", ago(p.created_at));
+  agoSpan.dataset.created = p.created_at;
+  when.append(agoSpan, document.createTextNode(
+    " · " + fmtClock(p.created_at) + " · " + fmtDate(p.created_at)));
+  card.append(when);
+
+  const comments = el("div", "mcard-comments");
+  for (const c of p.comments) {
+    const row = el("div", "mc-row" + (c.is_system ? " warden" : ""));
+    row.append(
+      el("div", "mc-meta",
+        (c.is_system ? "🛡️ Warden" : `${c.name} · Rm ${c.room}`) + " · " + ago(c.created_at)),
+      el("div", "mc-body", c.body)
+    );
+    comments.append(row);
+  }
+  if (comments.childNodes.length) card.append(comments);
+
+  if (p.status !== "found") {
+    const form = el("form", "mcard-form");
+    const input = el("input");
+    input.maxLength = 300;
+    input.placeholder = "Reply as Warden…";
+    if (draft) input.value = draft;
+    const send = el("button", "mcard-send", "Send");
+    form.append(input, send);
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      const ok = await post(`/api/admin/missing/${p.id}/comment`, { body: text });
+      if (ok) input.value = "";
+    });
+    card.append(form);
+
+    const done = el("button", "mcard-done", "Mark found ✅");
+    done.addEventListener("click", () => post(`/api/admin/missing/${p.id}/found`));
+    card.append(done);
+  }
+  return card;
+}
+
 async function post(url, payload) {
   try {
     const res = await fetch(url, {
@@ -242,6 +344,7 @@ async function poll() {
     renderStats(d.stats);
     renderPeople(d.users);
     renderSos(d.requests);
+    renderMissing(d.missing || []);
     renderChat(d.messages);
     renderAlerts(d.alerts);
 

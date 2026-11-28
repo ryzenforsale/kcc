@@ -30,6 +30,8 @@ Phones join a local Wi-Fi network; no internet, no app, no accounts.
   chat as *Warden*, and broadcast alerts.
 - Two broadcast types: a 5-second full-screen **urgent** popup (closable), and a
   **Yes / No** question that waits for each person and tallies the answers.
+- **Missing persons**: post a name, age, height, photo and description; everyone
+  sees the board and can add information as comments under the post.
 - Works with the router unplugged.
 
 ## Warden console
@@ -51,6 +53,8 @@ of the join page (or the ⚙ in the chat header). From the laptop side use
 - **SOS** — every open/taken request with the requester's name and room, a note,
   and a **Mark done** button.
 - **Chat** — the shared chat; messages you send appear to users as *Warden*.
+- **Missing** — every missing-person post with its photo, details and the
+  community comments. Reply as *Warden*, or mark a person **found**.
 - **Alert** — broadcast to every phone:
   - **Urgent** shows a red full-screen popup for 5 seconds; users can close it
     early. It is not redelivered once shown.
@@ -112,6 +116,7 @@ sqlite3 /opt/disasternet/disasternet.db 'select count(*) from messages;'
 ```bash
 sudo systemctl stop disasternet
 rm /opt/disasternet/disasternet.db*
+rm -rf /opt/disasternet/uploads/missing/*
 python3 /opt/disasternet/app.py init
 sudo systemctl start disasternet
 ```
@@ -132,6 +137,7 @@ sudo ./install.sh --hotspot  # app + access point
 |---|---|
 | `/opt/disasternet/app.py` | Flask app |
 | `/opt/disasternet/disasternet.db` | SQLite data |
+| `/opt/disasternet/uploads/missing/` | missing-person photos (JPEG/PNG/WebP, max 2 MB) |
 | `/etc/systemd/system/disasternet.service` | autostart, runs as `aditya` |
 | `/etc/NetworkManager/dnsmasq-shared.d/90-disasternet-dns.conf` | wildcard DNS for the portal |
 | `/usr/local/sbin/disasternet-hotspot` | bring the AP up |
@@ -144,5 +150,9 @@ sudo ./install.sh --hotspot  # app + access point
 - Name + room is self-declared.
 - One Pi covers roughly one floor or hall.
 - Flask's built-in server; fine for dozens of clients, use gunicorn before scaling.
+- Missing-person photos live on disk under `/opt/disasternet/uploads/missing/`,
+  so a database-only backup will not include them. Back up that folder too.
+- Photos are re-encoded by the phone before upload (max 1000 px, ~200 KB), which
+  also strips EXIF/GPS. The server still caps each upload at 2 MB.
 - iOS may skip the portal sheet on a re-join. A printed QR code to
   `http://10.42.0.1/` is the reliable fallback.

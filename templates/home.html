@@ -29,12 +29,52 @@
     </div>
     <div id="requests" class="requests"></div>
   </section>
+
+  <section id="tab-missing" class="tab">
+    <div class="missing-head">
+      <span>Missing persons</span>
+      <button id="missing-new" class="btn-report" type="button">+ Report</button>
+    </div>
+    <div id="missing-feed" class="missing-feed"></div>
+  </section>
 </main>
 
 <nav class="tabs">
   <button data-tab="chat" class="active">💬 Chat</button>
   <button data-tab="help">🆘 Help</button>
+  <button data-tab="missing">🔎 Missing</button>
 </nav>
+
+<div id="missing-form" class="sheet hidden">
+  <form id="missing-form-el" class="sheet-card">
+    <h2>Report a missing person</h2>
+    <label>Full name
+      <input name="name" maxlength="60" required autocomplete="off" placeholder="e.g. Sunita Devi">
+    </label>
+    <div class="row2">
+      <label>Age
+        <input name="age" maxlength="8" inputmode="numeric" placeholder="e.g. 34">
+      </label>
+      <label>Height
+        <input name="height" maxlength="16" placeholder="e.g. 5'4&quot;">
+      </label>
+    </div>
+    <label>Photo (optional)
+      <input id="missing-photo" name="photo" type="file" accept="image/*">
+    </label>
+    <img id="missing-preview" class="preview hidden" alt="Selected photo">
+    <label>Description
+      <textarea name="description" maxlength="400" rows="3"
+                placeholder="Last seen where, clothes, identifying marks…"></textarea>
+    </label>
+    <div class="sheet-btns">
+      <button type="button" id="missing-cancel" class="btn-ghost">Cancel</button>
+      <button type="submit" class="btn-primary">Post</button>
+    </div>
+  </form>
+</div>
+
+<div id="lightbox" class="lightbox hidden"><img alt="Photo"></div>
 
 <div id="toast" class="toast hidden"></div>
 {% endblock %}
