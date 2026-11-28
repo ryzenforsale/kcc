@@ -259,6 +259,14 @@ def _detect_image(head):
     return None
 
 
+def _is_heic(head):
+    """HEIC/HEIF files are ISO-BMFF containers with an ftyp box."""
+    if len(head) < 12 or head[4:8] != b"ftyp":
+        return False
+    brand = head[8:12]
+    return brand in (b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1")
+
+
 def save_photo(storage):
     """Validate an uploaded image, shrink it, and store it on disk.
 
@@ -268,8 +276,14 @@ def save_photo(storage):
     if storage is None or not storage.filename:
         return ""
     data = storage.read(MAX_PHOTO + 1)
+    if not data:
+        raise ValueError(
+            "That photo is empty (still in iCloud/cloud?). Download it, then retry.")
     if len(data) > MAX_PHOTO:
         raise ValueError("photo is larger than 10 MB")
+    if _is_heic(data[:16]):
+        raise ValueError(
+            "iPhone HEIC photo — set Camera to \"Most Compatible\", or pick a JPEG/PNG.")
     if _detect_image(data[:16]) is None:
         raise ValueError("photo must be a JPEG, PNG or WebP image")
 
@@ -380,6 +394,8 @@ def limit_body():
     """Only the photo endpoint may send a large body."""
     length = request.content_length or 0
     if length > 12 * 1024 * 1024:
+        if request.path == "/api/missing":
+            return jsonify(error="photo is larger than 12 MB"), 413
         return jsonify(error="payload too large"), 413
     if request.path != "/api/missing" and length > 32 * 1024:
         return jsonify(error="payload too large"), 413

@@ -25,6 +25,7 @@ let toastTimer = null;
 let missingSig = "";
 let photoBlob = null;
 let photoJob = null;
+let photoError = "";
 let previewUrl = null;
 
 /* --------------------------------------------------------------- helpers */
@@ -348,6 +349,11 @@ function openMissingForm() {
   const sheet = $("#missing-form");
   if (!sheet) return;
   sheet.classList.remove("hidden");
+  const hint = $("#missing-photo-hint");
+  if (hint && !hint.textContent) {
+    hint.textContent = "JPEG or PNG works best. If the photo picker won't open, " +
+      "use Chrome/Safari instead of the Wi-Fi popup.";
+  }
   const name = sheet.querySelector('input[name="name"]');
   if (name) name.focus();
 }
@@ -359,6 +365,7 @@ function closeMissingForm() {
   if (form) form.reset();
   photoBlob = null;
   photoJob = null;
+  photoError = "";
   const hint = $("#missing-photo-hint");
   if (hint) hint.textContent = "";
   const prev = $("#missing-preview");
@@ -441,6 +448,8 @@ async function submitMissing(ev) {
 
   const fileInput = $("#missing-photo");
   const file = fileInput && fileInput.files && fileInput.files[0];
+
+  if (photoError && file) { toast(photoError); return; }
 
   const btn = form.querySelector('button[type="submit"]');
   if (btn) { btn.disabled = true; btn.textContent = "Posting…"; }
@@ -684,15 +693,21 @@ document.addEventListener("DOMContentLoaded", () => {
       const hint = $("#missing-photo-hint");
       photoBlob = null;
       photoJob = null;
+      photoError = "";
       if (!file) {
         if (hint) hint.textContent = "";
         return;
       }
+      if (!file.size) {
+        photoError = "That photo is empty (still in iCloud/cloud?). " +
+          "Download it, then try again.";
+        if (hint) hint.textContent = photoError;
+        return;
+      }
       if (/hei[cf]/i.test(file.type || "") || /\.(heic|heif)$/i.test(file.name || "")) {
-        if (hint) {
-          hint.textContent = "HEIC photos aren't supported — set the camera to " +
-            "\"Most Compatible\" or pick a JPEG/PNG.";
-        }
+        photoError = "HEIC photos aren't supported — set the camera to " +
+          "\"Most Compatible\" or pick a JPEG/PNG.";
+        if (hint) hint.textContent = photoError;
         return;
       }
       if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -708,7 +723,12 @@ document.addEventListener("DOMContentLoaded", () => {
           return blob;
         })
         .catch(() => {
-          if (hint) hint.textContent = "Sending the original photo";
+          const kind = file.type || "unknown type";
+          const kb = Math.round((file.size || 0) / 1024);
+          if (hint) {
+            hint.textContent = "Couldn't resize (" + kind + ", " + kb +
+              " KB) — sending the original photo.";
+          }
           return null;
         });
     });
