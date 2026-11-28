@@ -66,6 +66,16 @@ function refreshAgoTimes() {
   document.querySelectorAll(".ago[data-created]").forEach((node) => {
     node.textContent = ago(node.dataset.created);
   });
+  document.querySelectorAll(".pmute[data-until]").forEach((node) => {
+    const ms = muteLeft(node.dataset.until);
+    if (ms <= 0) {
+      node.remove();
+      const row = node.closest(".prow");
+      if (row) row.classList.remove("muted");
+    } else {
+      node.textContent = "muted " + muteLabel(node.dataset.until);
+    }
+  });
 }
 
 function initTabs() {
@@ -98,10 +108,22 @@ function renderStats(s) {
   }
 }
 
+function muteLeft(iso) {
+  if (!iso) return 0;
+  return new Date(iso).getTime() - Date.now();
+}
+
+function muteLabel(iso) {
+  const ms = muteLeft(iso);
+  if (ms <= 0) return "";
+  const mins = Math.ceil(ms / 60000);
+  return mins >= 60 ? Math.ceil(mins / 60) + "h" : mins + "m";
+}
+
 function renderPeople(list) {
   const box = $("#people");
   if (!box) return;
-  const sig = JSON.stringify(list.map((u) => [u.id, u.online, u.last_seen]));
+  const sig = JSON.stringify(list.map((u) => [u.id, u.online, u.last_seen, u.muted_until]));
   if (sig === peopleSig) return;
   peopleSig = sig;
 
@@ -111,13 +133,47 @@ function renderPeople(list) {
     return;
   }
   for (const u of list) {
-    const row = el("div", "prow" + (u.online ? " on" : ""));
+    const muted = muteLeft(u.muted_until) > 0;
+    const row = el("div", "prow" + (u.online ? " on" : "") + (muted ? " muted" : ""));
     row.append(
       el("span", "pdot"),
       el("span", "pname", u.name),
-      el("span", "proom", "Rm " + u.room),
-      el("span", "ptime", u.online ? "online" : ago(u.last_seen))
+      el("span", "proom", "Rm " + u.room)
     );
+    if (muted) {
+      const badge = el("span", "pmute", "muted " + muteLabel(u.muted_until));
+      badge.dataset.until = u.muted_until;
+      row.append(badge);
+    }
+    row.append(el("span", "ptime", u.online ? "online" : ago(u.last_seen)));
+
+    const sel = el("select", "timeout-select");
+    sel.setAttribute("aria-label", "Timeout " + u.name);
+    const options = [
+      ["", "⏱ Timeout"],
+      ["1", "1 min"],
+      ["5", "5 min"],
+      ["15", "15 min"],
+      ["60", "1 hour"],
+      ["0", "Allow chat"],
+    ];
+    for (const [value, label] of options) {
+      const opt = el("option", "", label);
+      opt.value = value;
+      sel.append(opt);
+    }
+    sel.addEventListener("change", async () => {
+      if (sel.value === "") return;
+      const minutes = Number(sel.value);
+      const ok = await post(`/api/admin/user/${u.id}/timeout`, { minutes });
+      if (ok) {
+        toast(minutes
+          ? `${u.name} timed out for ${minutes} min`
+          : `${u.name} can chat again`);
+      }
+      sel.value = "";
+    });
+    row.append(sel);
     box.append(row);
   }
 }

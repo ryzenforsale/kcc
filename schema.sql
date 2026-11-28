@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS users (
     room        TEXT    NOT NULL,
     created_at  TEXT    NOT NULL,
     last_seen   TEXT    NOT NULL,
-    is_system   INTEGER NOT NULL DEFAULT 0
+    is_system   INTEGER NOT NULL DEFAULT 0,
+    muted_until TEXT                       -- UTC ISO time; NULL/past = can chat
 );
 
 CREATE TABLE IF NOT EXISTS messages (

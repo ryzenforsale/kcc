@@ -183,6 +183,19 @@ main { flex: 1; min-height: 0; position: relative; }
   color: #fff;
   font-size: 17px;
 }
+.composer input:disabled,
+.composer button:disabled { opacity: .45; }
+
+.mute-banner {
+  margin: 8px 10px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #3a2a0e;
+  border: 1px solid #6b4a12;
+  color: #f0c674;
+  font-size: 13px;
+  text-align: center;
+}
 
 .status {
   position: absolute;

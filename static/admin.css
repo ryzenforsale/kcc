@@ -90,6 +90,26 @@
 }
 .ptime { margin-left: auto; font-size: 12px; color: var(--muted); }
 
+.prow.muted { border-color: #6b4a12; }
+.pmute {
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #3a2a0e;
+  border: 1px solid #6b4a12;
+  color: #f0c674;
+  white-space: nowrap;
+}
+.timeout-select {
+  flex: 0 0 auto;
+  padding: 4px 6px;
+  font-size: 11px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+
 /* sos */
 .scard {
   background: var(--panel);

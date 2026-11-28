@@ -22,6 +22,7 @@ let sinceMsg = 0;
 let pollTimer = null;
 let seenReqSig = "";
 let toastTimer = null;
+let mutedUntil = null;
 let missingSig = "";
 let photoBlob = null;
 let photoJob = null;
@@ -81,6 +82,36 @@ function showStatus(show) {
   if (box) box.classList.toggle("hidden", !show);
 }
 
+/* -------------------------------------------------------------- chat mute */
+
+function fmtRemain(ms) {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
+function applyMute(until) {
+  const input = $("#chat-input");
+  const btn = $("#chat-form button");
+  const banner = $("#mute-banner");
+  const ms = until ? new Date(until).getTime() - Date.now() : 0;
+  const active = ms > 0;
+
+  if (input) {
+    input.disabled = active;
+    input.placeholder = active ? "Timed out by a warden" : "Message everyone…";
+  }
+  if (btn) btn.disabled = active;
+  if (banner) {
+    banner.classList.toggle("hidden", !active);
+    if (active) {
+      banner.textContent =
+        "🛡️ A warden has timed you out. Chat reopens in " + fmtRemain(ms) + ".";
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ chat */
 
 function appendMessages(list) {
@@ -115,13 +146,25 @@ async function sendMessage(ev) {
   const input = $("#chat-input");
   const body = input.value.trim();
   if (!body) return;
-  input.value = "";
+  if (input.disabled) { toast("You're timed out"); return; }
 
   const fd = new FormData();
   fd.append("body", body);
   try {
     const res = await fetch("/api/message", { method: "POST", body: fd });
-    if (!res.ok) toast("Message not sent");
+    if (!res.ok) {
+      let msg = "Message not sent";
+      let until = null;
+      try {
+        const data = await res.json();
+        if (data && data.error) msg = data.error;
+        if (data && data.muted_until) until = data.muted_until;
+      } catch (_) { /* keep default */ }
+      if (until) { mutedUntil = until; applyMute(until); }
+      toast(msg);
+      return;
+    }
+    input.value = "";
     poll();
   } catch {
     toast("No connection to the box");
@@ -510,6 +553,8 @@ async function poll() {
 
     const data = await res.json();
     me = data.me;
+    mutedUntil = (data.me && data.me.muted_until) || null;
+    applyMute(mutedUntil);
 
     if (data.messages.length) appendMessages(data.messages);
     renderRequests(data.requests);
@@ -738,4 +783,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
   startPolling();
   setInterval(refreshAgoTimes, 30000);
+  setInterval(() => {
+    if (!mutedUntil) return;
+    if (new Date(mutedUntil).getTime() <= Date.now()) {
+      mutedUntil = null;
+      applyMute(null);
+      return;
+    }
+    applyMute(mutedUntil);
+  }, 1000);
 });

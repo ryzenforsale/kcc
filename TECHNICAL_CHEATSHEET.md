@@ -12,7 +12,7 @@ Print this. Glance at it before you present.
 | Client code | ~400 lines user JS + ~290 lines admin JS |
 | Framework | Flask 3.1.1 on Python 3.13 |
 | Database | SQLite, WAL mode, 8 tables |
-| Routes | 24 HTTP endpoints |
+| Routes | 25 HTTP endpoints |
 | Tables | 8 |
 | Poll interval | 2 seconds |
 | Alert re-delivery window | 20 minutes |
@@ -37,10 +37,10 @@ Print this. Glance at it before you present.
 
 ---
 
-## The 6 tables
+## The 8 tables
 
 ```
-users(id, token UNIQUE, name, room, created_at, last_seen, is_system)
+users(id, token UNIQUE, name, room, created_at, last_seen, is_system, muted_until)
 messages(id, user_id FK, body, created_at)
 requests(id, user_id FK, category, room, note, status, taken_by, taken_at, done_by, done_at, created_at)
 announcements(id, kind, message, duration_ms, created_at, created_by)
@@ -53,11 +53,11 @@ missing_comments(id, post_id FK, user_id FK, body, created_at)
 
 ---
 
-## 19 routes
+## 25 routes
 
 **User:** `GET /` · `GET/POST /join` · `GET /api/state` · `POST /api/message` · `POST /api/request` · `POST /api/request/<id>/take` · `POST /api/request/<id>/done` · `POST /api/alert/<id>/seen` · `POST /api/alert/<id>/respond` · `POST /api/missing` · `POST /api/missing/<id>/comment` · `GET /uploads/missing/<file>` · `GET /health`
 
-**Admin:** `GET/POST /admin/login` · `GET /admin/logout` · `GET /admin` · `GET /api/admin/state` · `POST /api/admin/announce` · `POST /api/admin/chat` · `POST /api/admin/request/<id>/done` · `POST /api/admin/missing/<id>/comment` · `POST /api/admin/missing/<id>/found`
+**Admin:** `GET/POST /admin/login` · `GET /admin/logout` · `GET /admin` · `GET /api/admin/state` · `POST /api/admin/announce` · `POST /api/admin/chat` · `POST /api/admin/request/<id>/done` · `POST /api/admin/missing/<id>/comment` · `POST /api/admin/missing/<id>/found` · `POST /api/admin/user/<id>/timeout`
 
 ---
 
@@ -75,6 +75,7 @@ missing_comments(id, post_id FK, user_id FK, body, created_at)
 10. **"Is it novel?"** — Not the network tech (PirateBox 2011, Serval, Project OWL). Novel is the *package*: zero-install + warden triage + polls + dual-homed building-Wi-Fi extension at ₹3,500.
 11. **"How do photos work?"** - The phone downscales before upload, the server accepts up to 10 MB, checks the magic bytes, re-encodes with Pillow to a 1000 px JPEG (~200 KB, EXIF/GPS stripped), stores a random-named file under `uploads/missing/`, and the DB keeps only the filename. Lazy-loaded thumbnails.
 12. **"What stops a malicious upload?"** - Magic-byte allowlist (JPEG/PNG/WebP only), no SVG, random 32-hex filenames, `X-Content-Type-Options: nosniff`, and a 10 MB request cap. Pillow re-encodes every image, so stored files are always clean JPEGs.
+13. **"How do you stop chat spam?"** — Wardens mute a user from the People tab (1 min–1 h). The timeout is a `muted_until` timestamp on the user row; the server rejects `POST /api/message` with **403** while it is in the future, so it cannot be bypassed by reloading. The phone shows a live countdown and disables the composer.
 
 ---
 

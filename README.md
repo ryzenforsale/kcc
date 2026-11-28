@@ -32,6 +32,8 @@ Phones join a local Wi-Fi network; no internet, no app, no accounts.
   **Yes / No** question that waits for each person and tallies the answers.
 - **Missing persons**: post a name, age, height, photo and description; everyone
   sees the board and can add information as comments under the post.
+- **Chat timeout**: a warden can mute anyone for 1 min, 5 min, 15 min or 1 hour
+  to stop spam. The muted phone shows a countdown and cannot send until it ends.
 - Works with the router unplugged.
 
 ## Warden console
@@ -50,6 +52,9 @@ of the join page (or the ⚙ in the chat header). From the laptop side use
   ```
 
 - **People** — everyone who has joined, room number, and who is online now.
+  The **⏱ Timeout** menu next to each person mutes them in chat for 1 min, 5 min,
+  15 min or 1 hour, or lifts an existing timeout. Muted people are badged with
+  the time remaining, and their chat box is disabled with a live countdown.
 - **SOS** — every open/taken request with the requester's name and room, a note,
   and a **Mark done** button.
 - **Chat** — the shared chat; messages you send appear to users as *Warden*.

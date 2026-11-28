@@ -57,6 +57,7 @@ MAX_NAME = 24
 MAX_ROOM = 16
 MAX_ALERT = 300
 ALERT_WINDOW_MIN = 20          # how long an unanswered alert keeps being delivered
+MAX_TIMEOUT_MIN = 24 * 60      # longest chat timeout a warden can set
 
 # Missing-person reports
 MAX_MISSING_NAME = 60
@@ -140,6 +141,14 @@ def clean(text, limit):
     return text[:limit]
 
 
+def mute_active(user):
+    """True while a warden-imposed chat timeout is still in force."""
+    if user is None or "muted_until" not in user.keys():
+        return False
+    until = user["muted_until"]
+    return bool(until and until > now_iso())
+
+
 def db():
     if "db" not in g:
         conn = sqlite3.connect(DB_PATH, timeout=10)
@@ -165,6 +174,8 @@ def init_db():
         cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
         if "is_system" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0")
+        if "muted_until" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN muted_until TEXT")
 
         row = conn.execute("SELECT id FROM users WHERE is_system = 1 LIMIT 1").fetchone()
         if row is None:
@@ -484,7 +495,8 @@ def api_state():
     ).fetchone()["n"]
 
     return jsonify(
-        me={"id": user["id"], "name": user["name"], "room": user["room"]},
+        me={"id": user["id"], "name": user["name"], "room": user["room"],
+            "muted_until": user["muted_until"]},
         server_time=stamp,
         online=online,
         messages=[dict(m) for m in messages],
@@ -499,6 +511,11 @@ def api_message():
     user = current_user()
     if user is None:
         return jsonify(error="not joined"), 401
+    if mute_active(user):
+        return jsonify(
+            error="You're timed out by a warden",
+            muted_until=user["muted_until"],
+        ), 403
 
     if request.is_json:
         raw = (request.get_json(silent=True) or {}).get("body", "")
@@ -759,7 +776,7 @@ def api_admin_state():
     history_cut = minutes_ago(ALERT_WINDOW_MIN * 3)
 
     users = [dict(r) for r in conn.execute(
-        """SELECT id, name, room, last_seen,
+        """SELECT id, name, room, last_seen, muted_until,
                   CASE WHEN last_seen >= ? THEN 1 ELSE 0 END AS online
              FROM users
             WHERE is_system = 0
@@ -890,6 +907,35 @@ def api_admin_done(req_id):
     )
     conn.commit()
     return jsonify(ok=cur.rowcount > 0)
+
+
+@app.post("/api/admin/user/<int:user_id>/timeout")
+@admin_api_required
+def api_admin_timeout(user_id):
+    data = request.get_json(silent=True) or request.form
+    try:
+        minutes = int(data.get("minutes", 0))
+    except (TypeError, ValueError):
+        return jsonify(error="bad minutes"), 400
+    minutes = max(0, min(minutes, MAX_TIMEOUT_MIN))
+
+    conn = db()
+    target = conn.execute(
+        "SELECT id, name FROM users WHERE id = ? AND is_system = 0", (user_id,)
+    ).fetchone()
+    if target is None:
+        return jsonify(error="no such user"), 404
+
+    if minutes == 0:
+        conn.execute("UPDATE users SET muted_until = NULL WHERE id = ?", (user_id,))
+        conn.commit()
+        return jsonify(ok=True, muted_until=None)
+
+    until = (datetime.datetime.now(datetime.timezone.utc)
+             + datetime.timedelta(minutes=minutes)).isoformat(timespec="seconds")
+    conn.execute("UPDATE users SET muted_until = ? WHERE id = ?", (until, user_id))
+    conn.commit()
+    return jsonify(ok=True, muted_until=until, name=target["name"], minutes=minutes)
 
 
 @app.post("/api/admin/missing/<int:post_id>/comment")
