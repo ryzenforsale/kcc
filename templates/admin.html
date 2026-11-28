@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+{% endblock %}
+
+{% block body %}
+<header class="topbar">
+  <div class="brand">🛡️ Warden Console</div>
+  <div class="me">
+    <span class="online"><span id="a-online">0</span> online</span>
+    <a class="linkbtn" href="/" target="_blank" rel="noopener">User view</a>
+    <a class="linkbtn" href="/admin/logout">Logout</a>
+  </div>
+</header>
+
+<main class="admin-main">
+  <section class="stats" id="stats"></section>
+
+  <nav class="subtabs" id="subtabs">
+    <button data-sub="people" class="active">👥 People</button>
+    <button data-sub="sos">🆘 SOS</button>
+    <button data-sub="chat">💬 Chat</button>
+    <button data-sub="alert">📢 Alert</button>
+  </nav>
+
+  <section id="sub-people" class="sub active">
+    <div id="people" class="alist"></div>
+  </section>
+
+  <section id="sub-sos" class="sub">
+    <div id="sos" class="alist"></div>
+  </section>
+
+  <section id="sub-chat" class="sub">
+    <div id="achat" class="achat"></div>
+    <form id="achat-form" class="composer" autocomplete="off">
+      <input id="achat-input" maxlength="500" placeholder="Message everyone as Warden…">
+      <button type="submit" aria-label="Send">➤</button>
+    </form>
+  </section>
+
+  <section id="sub-alert" class="sub">
+    <div class="alert-form">
+      <label for="alert-text">Broadcast to everyone</label>
+      <textarea id="alert-text" maxlength="300" rows="3"
+                placeholder="e.g. Move to the stairwell — floor 2 is flooding"></textarea>
+      <div class="alert-btns">
+        <button id="send-urgent" class="btn-urgent">🚨 Urgent (5s popup)</button>
+        <button id="send-poll" class="btn-poll">📋 Ask Yes / No</button>
+      </div>
+      <p class="hint">Urgent pops full-screen on every phone for 5 seconds and can be closed.
+        Ask Yes/No stays until each person answers, and the answers appear below.</p>
+    </div>
+    <div class="alist-title">Sent alerts</div>
+    <div id="alert-history" class="alist"></div>
+  </section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='admin.js') }}" defer></script>
+{% endblock %}

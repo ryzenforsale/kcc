@@ -1,0 +1,260 @@
+/* Warden console client */
+"use strict";
+
+const $ = (sel) => document.querySelector(sel);
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+};
+
+const CAT = {
+  water:   { label: "Water",   icon: "💧" },
+  food:    { label: "Food",    icon: "🍞" },
+  medical: { label: "Medical", icon: "🩺" },
+  trapped: { label: "Trapped", icon: "🚨" },
+  other:   { label: "Other",   icon: "❗" },
+};
+
+let lastChatId = 0;
+let peopleSig = "";
+let sosSig = "";
+let alertSig = "";
+let toastTimer = null;
+
+function toast(text) {
+  const t = $("#toast");
+  if (!t) return;
+  t.textContent = text;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 2200);
+}
+
+function ago(iso) {
+  const then = new Date(iso).getTime();
+  if (!then) return "";
+  const secs = Math.max(0, Math.floor((Date.now() - then) / 1000));
+  if (secs < 45) return "just now";
+  if (secs < 3600) return Math.floor(secs / 60) + "m ago";
+  if (secs < 86400) return Math.floor(secs / 3600) + "h ago";
+  return Math.floor(secs / 86400) + "d ago";
+}
+
+function initTabs() {
+  document.querySelectorAll("#subtabs button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#subtabs button").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".sub").forEach((s) => s.classList.remove("active"));
+      btn.classList.add("active");
+      const target = $("#sub-" + btn.dataset.sub);
+      if (target) target.classList.add("active");
+    });
+  });
+}
+
+function renderStats(s) {
+  const box = $("#stats");
+  if (!box) return;
+  box.textContent = "";
+  const items = [
+    ["Online", s.online, "ok"],
+    ["On Wi-Fi", s.devices === null || s.devices === undefined ? "—" : s.devices, ""],
+    ["Open SOS", s.open, "warn"],
+    ["Being helped", s.taken, ""],
+    ["Done today", s.done_today, "dim"],
+  ];
+  for (const [label, value, cls] of items) {
+    const card = el("div", "stat " + cls);
+    card.append(el("div", "stat-val", String(value)), el("div", "stat-label", label));
+    box.append(card);
+  }
+}
+
+function renderPeople(list) {
+  const box = $("#people");
+  if (!box) return;
+  const sig = JSON.stringify(list.map((u) => [u.id, u.online, u.last_seen]));
+  if (sig === peopleSig) return;
+  peopleSig = sig;
+
+  box.textContent = "";
+  if (!list.length) {
+    box.append(el("div", "empty", "Nobody has joined yet."));
+    return;
+  }
+  for (const u of list) {
+    const row = el("div", "prow" + (u.online ? " on" : ""));
+    row.append(
+      el("span", "pdot"),
+      el("span", "pname", u.name),
+      el("span", "proom", "Rm " + u.room),
+      el("span", "ptime", u.online ? "online" : ago(u.last_seen))
+    );
+    box.append(row);
+  }
+}
+
+function renderSos(list) {
+  const box = $("#sos");
+  if (!box) return;
+  const sig = JSON.stringify(list.map((r) => [r.id, r.status, r.taker]));
+  if (sig === sosSig) return;
+  sosSig = sig;
+
+  box.textContent = "";
+  if (!list.length) {
+    box.append(el("div", "empty", "No open SOS right now."));
+    return;
+  }
+  for (const r of list) {
+    const meta = CAT[r.category] || CAT.other;
+    const card = el("div", "scard p-" + r.category);
+    const top = el("div", "stop");
+    top.append(
+      el("span", "sico", meta.icon),
+      el("span", "stitle", meta.label),
+      el("span", "stag " + r.status, r.status === "taken" ? "being helped" : "open")
+    );
+    card.append(top);
+    card.append(el("div", "swhere", "Room " + r.room + " · " + r.requester + " · " + ago(r.created_at)));
+    if (r.note) card.append(el("div", "snote", r.note));
+    if (r.taker) card.append(el("div", "swho", "🙋 " + r.taker + " is on it"));
+
+    const done = el("button", "sdone", "Mark done ✅");
+    done.addEventListener("click", () => post(`/api/admin/request/${r.id}/done`));
+    card.append(done);
+    box.append(card);
+  }
+}
+
+function renderChat(list) {
+  const box = $("#achat");
+  if (!box) return;
+  const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  for (const m of list) {
+    if (m.id <= lastChatId) continue;
+    lastChatId = m.id;
+    const wrap = el("div", "amsg" + (m.is_system ? " warden" : ""));
+    const who = m.is_system ? "🛡️ Warden (you)" : `${m.name} · Rm ${m.room}`;
+    wrap.append(el("div", "ameta", who), el("div", "abody", m.body));
+    box.append(wrap);
+  }
+  if (nearBottom) box.scrollTop = box.scrollHeight;
+}
+
+function renderAlerts(list) {
+  const box = $("#alert-history");
+  if (!box) return;
+  const sig = JSON.stringify(list.map((a) => [a.id, a.yes, a.no, a.responses.length]));
+  if (sig === alertSig) return;
+  alertSig = sig;
+
+  box.textContent = "";
+  if (!list.length) {
+    box.append(el("div", "empty", "No alerts sent yet."));
+    return;
+  }
+  for (const a of list) {
+    const card = el("div", "acard " + a.kind);
+    const head = el("div", "ahead");
+    head.append(
+      el("span", "akind", a.kind === "urgent" ? "🚨 Urgent" : "📋 Yes / No"),
+      el("span", "atime", ago(a.created_at))
+    );
+    card.append(head, el("div", "atext", a.message));
+
+    if (a.kind === "poll") {
+      const counts = el("div", "acounts");
+      counts.append(
+        el("span", "yes", "✅ " + a.yes + " yes"),
+        el("span", "no", "❌ " + a.no + " no")
+      );
+      card.append(counts);
+      for (const r of a.responses.slice(0, 25)) {
+        card.append(el("div", "aresp",
+          `${r.name} · Rm ${r.room} → ${r.answer === "yes" ? "Yes" : "No"}`));
+      }
+    }
+    box.append(card);
+  }
+}
+
+async function post(url, payload) {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+    if (!res.ok) throw new Error();
+    poll();
+    return true;
+  } catch (_) {
+    toast("Action failed");
+    return false;
+  }
+}
+
+async function poll() {
+  try {
+    const res = await fetch("/api/admin/state", {
+      cache: "no-store",
+      headers: { Accept: "application/json" },
+    });
+    if (res.status === 401) { location.href = "/admin/login"; return; }
+    if (!res.ok) throw new Error();
+
+    const d = await res.json();
+    renderStats(d.stats);
+    renderPeople(d.users);
+    renderSos(d.requests);
+    renderChat(d.messages);
+    renderAlerts(d.alerts);
+
+    const online = $("#a-online");
+    if (online) online.textContent = d.stats.online;
+  } catch (_) {
+    /* keep the last good view */
+  }
+}
+
+async function sendAlert(kind) {
+  const input = $("#alert-text");
+  const message = input.value.trim();
+  if (!message) { toast("Type a message first"); input.focus(); return; }
+
+  const ok = await post("/api/admin/announce",
+    { kind, message, duration_ms: 5000 });
+  if (ok) {
+    input.value = "";
+    toast(kind === "urgent" ? "Urgent alert sent" : "Yes/No question sent");
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  if (!$("#stats")) return; // not the admin page
+
+  initTabs();
+
+  const chatForm = $("#achat-form");
+  if (chatForm) {
+    chatForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const input = $("#achat-input");
+      const body = input.value.trim();
+      if (!body) return;
+      input.value = "";
+      post("/api/admin/chat", { body });
+    });
+  }
+
+  const urgent = $("#send-urgent");
+  if (urgent) urgent.addEventListener("click", () => sendAlert("urgent"));
+  const pollBtn = $("#send-poll");
+  if (pollBtn) pollBtn.addEventListener("click", () => sendAlert("poll"));
+
+  poll();
+  setInterval(poll, 2000);
+});

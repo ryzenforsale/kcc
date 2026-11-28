@@ -1,0 +1,697 @@
+#!/usr/bin/env python3
+"""
+DisasterNet - offline group chat, help requests, and warden console.
+
+Runs on a Raspberry Pi. No internet required: the Pi is the Wi-Fi access point,
+the web server, and the database all at once.
+
+    python3 app.py init      # create / migrate the database
+    python3 app.py           # run on port 80
+
+Environment variables:
+    DISASTERNET_DB          path to the sqlite file
+    DISASTERNET_PORT        listen port (default 80)
+    DISASTERNET_CAPTIVE     1 = answer phone "is there internet?" probes with a redirect
+    DISASTERNET_PORTAL_URL  where to send captured phones (default http://10.42.0.1/)
+    DISASTERNET_ADMIN_USER  admin login name (default admin)
+    DISASTERNET_ADMIN_PASS  admin password  (default admin)
+    DISASTERNET_SECRET      cookie signing secret (auto-generated if absent)
+"""
+import os
+import sys
+import time
+import hmac
+import shutil
+import sqlite3
+import secrets
+import datetime
+import subprocess
+from functools import wraps
+
+from flask import (
+    Flask, g, request, redirect, render_template,
+    jsonify, make_response, session,
+)
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.environ.get("DISASTERNET_DB") or os.path.join(BASE_DIR, "disasternet.db")
+PORT = int(os.environ.get("DISASTERNET_PORT", "80"))
+CAPTIVE = os.environ.get("DISASTERNET_CAPTIVE", "0") == "1"
+PORTAL_URL = os.environ.get("DISASTERNET_PORTAL_URL", "http://10.42.0.1/")
+
+ADMIN_USER = os.environ.get("DISASTERNET_ADMIN_USER", "admin")
+ADMIN_PASS = os.environ.get("DISASTERNET_ADMIN_PASS", "admin")
+
+MAX_MSG = 500
+MAX_NOTE = 200
+MAX_NAME = 24
+MAX_ROOM = 16
+MAX_ALERT = 300
+ALERT_WINDOW_MIN = 20          # how long an unanswered alert keeps being delivered
+
+CATEGORIES = ("water", "food", "medical", "trapped", "other")
+PRIORITY = {"trapped": 0, "medical": 1, "water": 2, "food": 3, "other": 4}
+
+PROBE_HOSTS = (
+    "connectivitycheck", "captive.apple.com", "msftconnecttest", "msftncsi",
+    "gstatic", "apple.com", "google.com", "googleapis", "cloudflare",
+)
+PROBE_PATHS = (
+    "/generate_204", "/gen_204", "/hotspot-detect.html", "/connecttest.txt",
+    "/ncsi.txt", "/redirect", "/canonical.html", "/success.txt",
+)
+
+
+def _load_secret():
+    env = os.environ.get("DISASTERNET_SECRET")
+    if env:
+        return env
+    path = os.path.join(BASE_DIR, ".secret")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            value = fh.read().strip()
+            if value:
+                return value
+    except OSError:
+        pass
+    value = secrets.token_hex(32)
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(value)
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    return value
+
+
+app = Flask(__name__)
+app.secret_key = _load_secret()
+app.config.update(
+    JSON_SORT_KEYS=False,
+    MAX_CONTENT_LENGTH=64 * 1024,
+    TEMPLATES_AUTO_RELOAD=True,
+    SEND_FILE_MAX_AGE_DEFAULT=0,
+    SESSION_COOKIE_NAME="dn_admin_session",
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=12),
+)
+
+_last_post = {}
+_login_fails = {}
+_dev_cache = {"t": 0.0, "v": None}
+
+
+# --------------------------------------------------------------------- helpers
+
+def now_iso():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def minutes_ago(n):
+    return (datetime.datetime.now(datetime.timezone.utc)
+            - datetime.timedelta(minutes=n)).isoformat(timespec="seconds")
+
+
+def clean(text, limit):
+    text = (text or "").strip()
+    text = "".join(ch for ch in text if ch == "\n" or ch >= " ")
+    return text[:limit]
+
+
+def db():
+    if "db" not in g:
+        conn = sqlite3.connect(DB_PATH, timeout=10)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        g.db = conn
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(_exc):
+    conn = g.pop("db", None)
+    if conn is not None:
+        conn.close()
+
+
+def init_db():
+    with sqlite3.connect(DB_PATH) as conn:
+        with open(os.path.join(BASE_DIR, "schema.sql"), "r", encoding="utf-8") as fh:
+            conn.executescript(fh.read())
+
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+        if "is_system" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0")
+
+        row = conn.execute("SELECT id FROM users WHERE is_system = 1 LIMIT 1").fetchone()
+        if row is None:
+            stamp = now_iso()
+            conn.execute(
+                "INSERT INTO users (token, name, room, created_at, last_seen, is_system)"
+                " VALUES (?,?,?,?,?,1)",
+                ("system:warden", "Warden", "Command", stamp, stamp),
+            )
+        conn.commit()
+    os.chmod(DB_PATH, 0o600)
+
+
+# ------------------------------------------------------------------------ auth
+
+def current_user():
+    token = request.cookies.get("dn_token")
+    if not token:
+        return None
+    return db().execute("SELECT * FROM users WHERE token = ?", (token,)).fetchone()
+
+
+def is_admin():
+    return session.get("admin") is True
+
+
+def system_user_id():
+    row = db().execute("SELECT id FROM users WHERE is_system = 1 LIMIT 1").fetchone()
+    if row is not None:
+        return row["id"]
+    row = db().execute("SELECT id FROM users WHERE name = 'Warden' LIMIT 1").fetchone()
+    return row["id"] if row else None
+
+
+def admin_api_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not is_admin():
+            return jsonify(error="admin login required"), 401
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def admin_page_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not is_admin():
+            return redirect("/admin/login")
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def add_message(user_id, body):
+    conn = db()
+    conn.execute(
+        "INSERT INTO messages (user_id, body, created_at) VALUES (?,?,?)",
+        (user_id, body, now_iso()),
+    )
+    conn.commit()
+
+
+def pending_alerts(conn, user_id):
+    cutoff = minutes_ago(ALERT_WINDOW_MIN)
+    rows = conn.execute(
+        """SELECT a.id, a.kind, a.message, a.duration_ms, a.created_at
+             FROM announcements a
+            WHERE a.created_at >= ?
+              AND NOT EXISTS (SELECT 1 FROM announcement_seen s
+                               WHERE s.announcement_id = a.id AND s.user_id = ?)
+              AND NOT EXISTS (SELECT 1 FROM announcement_responses r
+                               WHERE r.announcement_id = a.id AND r.user_id = ?)
+            ORDER BY a.id ASC""",
+        (cutoff, user_id, user_id),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def wifi_client_count():
+    """Number of devices associated with the hotspot. Needs CAP_NET_ADMIN."""
+    now = time.time()
+    if now - _dev_cache["t"] < 5:
+        return _dev_cache["v"]
+    value = None
+    iw = shutil.which("iw") or "/usr/sbin/iw"
+    try:
+        res = subprocess.run([iw, "dev", "wlan0", "station", "dump"],
+                             capture_output=True, text=True, timeout=3)
+        if res.returncode == 0:
+            value = sum(1 for line in res.stdout.splitlines() if line.startswith("Station"))
+    except Exception:
+        value = None
+    _dev_cache.update(t=now, v=value)
+    return value
+
+
+# -------------------------------------------------------------- captive portal
+
+@app.before_request
+def captive_portal():
+    if not CAPTIVE:
+        return None
+    host = (request.host or "").split(":")[0].lower()
+    if any(h in host for h in PROBE_HOSTS) or request.path in PROBE_PATHS:
+        return redirect(PORTAL_URL, code=302)
+    return None
+
+
+@app.errorhandler(404)
+def not_found(_e):
+    if CAPTIVE and "text/html" in request.headers.get("Accept", ""):
+        return redirect(PORTAL_URL, code=302)
+    return jsonify(error="not found"), 404
+
+
+# ------------------------------------------------------------------ user routes
+
+@app.get("/")
+def home():
+    user = current_user()
+    if user is None:
+        return redirect("/join")
+    return render_template("home.html", me=user)
+
+
+@app.get("/join")
+def join_page():
+    if current_user() is not None:
+        return redirect("/")
+    return render_template("join.html")
+
+
+@app.post("/join")
+def join():
+    name = clean(request.form.get("name"), MAX_NAME)
+    room = clean(request.form.get("room"), MAX_ROOM)
+    if not name or not room:
+        return render_template("join.html", error="Please enter your name and room."), 400
+
+    token = secrets.token_urlsafe(24)
+    stamp = now_iso()
+    db().execute(
+        "INSERT INTO users (token, name, room, created_at, last_seen) VALUES (?,?,?,?,?)",
+        (token, name, room, stamp, stamp),
+    )
+    db().commit()
+
+    resp = make_response(redirect("/"))
+    resp.set_cookie("dn_token", token, max_age=60 * 60 * 24 * 30,
+                    httponly=True, samesite="Lax", path="/")
+    return resp
+
+
+@app.get("/api/state")
+def api_state():
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    conn = db()
+    stamp = now_iso()
+    conn.execute("UPDATE users SET last_seen = ? WHERE id = ?", (stamp, user["id"]))
+    conn.commit()
+
+    try:
+        since_msg = int(request.args.get("since_msg", "0"))
+    except ValueError:
+        since_msg = 0
+
+    messages = conn.execute(
+        """SELECT m.id, m.body, m.created_at, u.name, u.room
+             FROM messages m JOIN users u ON u.id = m.user_id
+            WHERE m.id > ? ORDER BY m.id ASC LIMIT 200""",
+        (since_msg,),
+    ).fetchall()
+
+    requests_rows = conn.execute(
+        """SELECT r.id, r.category, r.room, r.note, r.status,
+                  r.created_at, r.taken_at,
+                  u.name AS requester, t.name AS taker,
+                  r.user_id AS requester_id, r.taken_by AS taker_id
+             FROM requests r
+             JOIN users u ON u.id = r.user_id
+        LEFT JOIN users t ON t.id = r.taken_by
+            WHERE r.status != 'done'"""
+    ).fetchall()
+    requests_rows = sorted(
+        requests_rows,
+        key=lambda r: (PRIORITY.get(r["category"], 9), r["created_at"], r["id"]),
+    )
+
+    cutoff = minutes_ago(5)
+    online = conn.execute(
+        "SELECT COUNT(*) AS n FROM users WHERE last_seen >= ? AND is_system = 0", (cutoff,)
+    ).fetchone()["n"]
+
+    return jsonify(
+        me={"id": user["id"], "name": user["name"], "room": user["room"]},
+        server_time=stamp,
+        online=online,
+        messages=[dict(m) for m in messages],
+        requests=[dict(r) for r in requests_rows],
+        alerts=pending_alerts(conn, user["id"]),
+    )
+
+
+@app.post("/api/message")
+def api_message():
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    if request.is_json:
+        raw = (request.get_json(silent=True) or {}).get("body", "")
+    else:
+        raw = request.form.get("body", "")
+    body = clean(raw, MAX_MSG)
+    if not body:
+        return jsonify(error="empty"), 400
+
+    if time.time() - _last_post.get(user["id"], 0) < 1.0:
+        return jsonify(error="slow down"), 429
+    _last_post[user["id"]] = time.time()
+
+    add_message(user["id"], body)
+    return jsonify(ok=True)
+
+
+@app.post("/api/request")
+def api_request():
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    data = request.get_json(silent=True) or request.form
+    category = (data.get("category") or "").strip().lower()
+    note = clean(data.get("note"), MAX_NOTE)
+    if category not in CATEGORIES:
+        return jsonify(error="bad category"), 400
+
+    conn = db()
+    conn.execute(
+        """INSERT INTO requests (user_id, category, room, note, status, created_at)
+           VALUES (?,?,?,?, 'open', ?)""",
+        (user["id"], category, user["room"], note, now_iso()),
+    )
+    conn.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/request/<int:req_id>/take")
+def api_take(req_id):
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    conn = db()
+    cur = conn.execute(
+        """UPDATE requests SET status='taken', taken_by=?, taken_at=?
+            WHERE id=? AND status='open'""",
+        (user["id"], now_iso(), req_id),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        return jsonify(error="someone else took it"), 409
+    return jsonify(ok=True)
+
+
+@app.post("/api/request/<int:req_id>/done")
+def api_done(req_id):
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    conn = db()
+    cur = conn.execute(
+        """UPDATE requests SET status='done', done_by=?, done_at=?
+            WHERE id=? AND status != 'done'""",
+        (user["id"], now_iso(), req_id),
+    )
+    conn.commit()
+    if cur.rowcount == 0:
+        return jsonify(error="already done"), 409
+    return jsonify(ok=True)
+
+
+# ------------------------------------------------------------------- alert ack
+
+@app.post("/api/alert/<int:aid>/seen")
+def api_alert_seen(aid):
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+    conn = db()
+    if conn.execute("SELECT 1 FROM announcements WHERE id = ?", (aid,)).fetchone() is None:
+        return jsonify(error="no such alert"), 404
+    conn.execute(
+        "INSERT OR IGNORE INTO announcement_seen (announcement_id, user_id, seen_at)"
+        " VALUES (?,?,?)",
+        (aid, user["id"], now_iso()),
+    )
+    conn.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/alert/<int:aid>/respond")
+def api_alert_respond(aid):
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    data = request.get_json(silent=True) or request.form
+    answer = (data.get("answer") or "").strip().lower()
+    if answer not in ("yes", "no"):
+        return jsonify(error="answer must be yes or no"), 400
+
+    conn = db()
+    row = conn.execute("SELECT kind FROM announcements WHERE id = ?", (aid,)).fetchone()
+    if row is None or row["kind"] != "poll":
+        return jsonify(error="not a poll"), 404
+
+    conn.execute(
+        """INSERT INTO announcement_responses
+               (announcement_id, user_id, answer, created_at)
+           VALUES (?,?,?,?)
+           ON CONFLICT(announcement_id, user_id)
+           DO UPDATE SET answer = excluded.answer, created_at = excluded.created_at""",
+        (aid, user["id"], answer, now_iso()),
+    )
+    conn.commit()
+    return jsonify(ok=True)
+
+
+# ----------------------------------------------------------------- admin auth
+
+def _client_ip():
+    return request.remote_addr or "?"
+
+
+def _login_allowed(ip):
+    now = time.time()
+    attempts = [t for t in _login_fails.get(ip, []) if now - t < 300]
+    _login_fails[ip] = attempts
+    return len(attempts) < 10
+
+
+def _note_fail(ip):
+    _login_fails.setdefault(ip, []).append(time.time())
+
+
+@app.get("/admin/login")
+def admin_login_page():
+    if is_admin():
+        return redirect("/admin")
+    return render_template("admin_login.html")
+
+
+@app.post("/admin/login")
+def admin_login():
+    ip = _client_ip()
+    if not _login_allowed(ip):
+        return render_template("admin_login.html",
+                               error="Too many attempts. Wait a few minutes."), 429
+
+    username = (request.form.get("username") or "").strip()
+    password = request.form.get("password") or ""
+
+    ok = (hmac.compare_digest(username, ADMIN_USER)
+          and hmac.compare_digest(password, ADMIN_PASS))
+    if not ok:
+        _note_fail(ip)
+        return render_template("admin_login.html",
+                               error="Wrong admin ID or password."), 401
+
+    session.clear()
+    session["admin"] = True
+    session.permanent = True
+    return redirect("/admin")
+
+
+@app.get("/admin/logout")
+def admin_logout():
+    session.clear()
+    return redirect("/")
+
+
+@app.get("/admin")
+@admin_page_required
+def admin_page():
+    return render_template("admin.html")
+
+
+# ---------------------------------------------------------------- admin data
+
+@app.get("/api/admin/state")
+@admin_api_required
+def api_admin_state():
+    conn = db()
+    online_cut = minutes_ago(1)
+    today = datetime.datetime.now(datetime.timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0).isoformat(timespec="seconds")
+    history_cut = minutes_ago(ALERT_WINDOW_MIN * 3)
+
+    users = [dict(r) for r in conn.execute(
+        """SELECT id, name, room, last_seen,
+                  CASE WHEN last_seen >= ? THEN 1 ELSE 0 END AS online
+             FROM users
+            WHERE is_system = 0
+            ORDER BY online DESC, last_seen DESC
+            LIMIT 300""",
+        (online_cut,),
+    ).fetchall()]
+
+    requests_rows = [dict(r) for r in conn.execute(
+        """SELECT r.id, r.category, r.room, r.note, r.status,
+                  r.created_at, r.taken_at,
+                  u.name AS requester, t.name AS taker
+             FROM requests r
+             JOIN users u ON u.id = r.user_id
+        LEFT JOIN users t ON t.id = r.taken_by
+            WHERE r.status != 'done'"""
+    ).fetchall()]
+    requests_rows.sort(
+        key=lambda r: (PRIORITY.get(r["category"], 9), r["created_at"], r["id"]))
+
+    done_today = conn.execute(
+        "SELECT COUNT(*) AS n FROM requests WHERE status='done' AND done_at >= ?",
+        (today,),
+    ).fetchone()["n"]
+
+    messages = [dict(m) for m in conn.execute(
+        """SELECT m.id, m.body, m.created_at, u.name, u.room, u.is_system
+             FROM messages m JOIN users u ON u.id = m.user_id
+            ORDER BY m.id DESC LIMIT 100"""
+    ).fetchall()]
+    messages.reverse()
+
+    alert_rows = conn.execute(
+        """SELECT id, kind, message, duration_ms, created_at
+             FROM announcements
+            WHERE created_at >= ?
+            ORDER BY id DESC LIMIT 20""",
+        (history_cut,),
+    ).fetchall()
+    responses = conn.execute(
+        """SELECT r.announcement_id, r.answer, r.created_at, u.name, u.room
+             FROM announcement_responses r JOIN users u ON u.id = r.user_id
+            WHERE r.announcement_id IN
+                  (SELECT id FROM announcements WHERE created_at >= ?)
+            ORDER BY r.created_at DESC""",
+        (history_cut,),
+    ).fetchall()
+    by_alert = {}
+    for r in responses:
+        by_alert.setdefault(r["announcement_id"], []).append(dict(r))
+
+    alerts = []
+    for a in alert_rows:
+        item = dict(a)
+        rows = by_alert.get(a["id"], [])
+        item["yes"] = sum(1 for x in rows if x["answer"] == "yes")
+        item["no"] = sum(1 for x in rows if x["answer"] == "no")
+        item["responses"] = rows
+        alerts.append(item)
+
+    return jsonify(
+        server_time=now_iso(),
+        stats={
+            "online": sum(u["online"] for u in users),
+            "people": len(users),
+            "devices": wifi_client_count(),
+            "open": sum(1 for r in requests_rows if r["status"] == "open"),
+            "taken": sum(1 for r in requests_rows if r["status"] == "taken"),
+            "done_today": done_today,
+        },
+        users=users,
+        requests=requests_rows,
+        messages=messages,
+        alerts=alerts,
+    )
+
+
+@app.post("/api/admin/announce")
+@admin_api_required
+def api_admin_announce():
+    data = request.get_json(silent=True) or request.form
+    kind = (data.get("kind") or "").strip().lower()
+    message = clean(data.get("message"), MAX_ALERT)
+    if kind not in ("urgent", "poll"):
+        return jsonify(error="kind must be urgent or poll"), 400
+    if not message:
+        return jsonify(error="message required"), 400
+    try:
+        duration = int(data.get("duration_ms") or 5000)
+    except (TypeError, ValueError):
+        duration = 5000
+    duration = max(2000, min(duration, 15000))
+
+    conn = db()
+    conn.execute(
+        """INSERT INTO announcements (kind, message, duration_ms, created_at, created_by)
+           VALUES (?,?,?,?,?)""",
+        (kind, message, duration, now_iso(), ADMIN_USER),
+    )
+    conn.commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/admin/chat")
+@admin_api_required
+def api_admin_chat():
+    data = request.get_json(silent=True) or request.form
+    body = clean(data.get("body"), MAX_MSG)
+    if not body:
+        return jsonify(error="empty"), 400
+    sid = system_user_id()
+    if sid is None:
+        return jsonify(error="no warden account"), 500
+    add_message(sid, body)
+    return jsonify(ok=True)
+
+
+@app.post("/api/admin/request/<int:req_id>/done")
+@admin_api_required
+def api_admin_done(req_id):
+    conn = db()
+    sid = system_user_id()
+    cur = conn.execute(
+        """UPDATE requests SET status='done', done_by=?, done_at=?
+            WHERE id=? AND status != 'done'""",
+        (sid, now_iso(), req_id),
+    )
+    conn.commit()
+    return jsonify(ok=cur.rowcount > 0)
+
+
+@app.get("/health")
+def health():
+    return jsonify(ok=True, time=now_iso(), captive=CAPTIVE)
+
+
+# ------------------------------------------------------------------------ main
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "init":
+        init_db()
+        print("database ready at", DB_PATH)
+        sys.exit(0)
+
+    init_db()
+    print(f"DisasterNet listening on 0.0.0.0:{PORT} (captive={CAPTIVE})")
+    app.run(host="0.0.0.0", port=PORT, threaded=True, debug=False)

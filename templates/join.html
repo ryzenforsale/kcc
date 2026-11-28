@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="join-wrap">
+  <div class="logo">🛟</div>
+  <h1>DisasterNet</h1>
+  <p class="sub">You are on the local emergency network.<br>No internet needed.</p>
+
+  {% if error %}<p class="error">{{ error }}</p>{% endif %}
+
+  <form method="post" action="/join" class="join-form">
+    <label for="name">Your name</label>
+    <input id="name" name="name" maxlength="24" required autocomplete="off"
+           placeholder="e.g. Ravi" autofocus>
+
+    <label for="room">Room / location</label>
+    <input id="room" name="room" maxlength="16" required autocomplete="off"
+           placeholder="e.g. 204">
+
+    <button type="submit">Enter</button>
+  </form>
+
+  <p class="hint">Your name and room are only stored on this device network.</p>
+  <p class="admin-link"><a href="/admin/login">Login as admin →</a></p>
+</div>
+{% endblock %}
