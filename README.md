@@ -34,6 +34,8 @@ Phones join a local Wi-Fi network; no internet, no app, no accounts.
   sees the board and can add information as comments under the post.
 - **Chat timeout**: a warden can mute anyone for 1 min, 5 min, 15 min or 1 hour
   to stop spam. The muted phone shows a countdown and cannot send until it ends.
+- **Live floor map**: a warden uploads a floor-plan image per floor; everyone taps
+  their spot and sees all people and open SOS locations on the same map.
 - Works with the router unplugged.
 
 ## Warden console
@@ -57,6 +59,9 @@ of the join page (or the ⚙ in the chat header). From the laptop side use
   the time remaining, and their chat box is disabled with a live countdown.
 - **SOS** — every open/taken request with the requester's name and room, a note,
   and a **Mark done** button.
+- **Map** — upload a floor-plan image and give it a floor name. Every phone can
+  then tap its spot on that floor; the console shows all people and open SOS
+  pins live, and users see the same map.
 - **Chat** — the shared chat; messages you send appear to users as *Warden*.
 - **Missing** — every missing-person post with its photo, details and the
   community comments. Reply as *Warden*, or mark a person **found**.
@@ -143,6 +148,7 @@ sudo ./install.sh --hotspot  # app + access point
 | `/opt/disasternet/app.py` | Flask app |
 | `/opt/disasternet/disasternet.db` | SQLite data |
 | `/opt/disasternet/uploads/missing/` | missing-person photos (stored as ~1000 px JPEG) |
+| `/opt/disasternet/uploads/floors/` | warden-uploaded floor-plan images |
 | `/etc/systemd/system/disasternet.service` | autostart, runs as `aditya` |
 | `/etc/NetworkManager/dnsmasq-shared.d/90-disasternet-dns.conf` | wildcard DNS for the portal |
 | `/usr/local/sbin/disasternet-hotspot` | bring the AP up |

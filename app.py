@@ -69,6 +69,8 @@ MAX_PHOTO = 10 * 1024 * 1024   # accept up to 10 MB, then shrink on the server
 PHOTO_MAX_DIM = 1000           # longest edge of the stored image
 PHOTO_QUALITY = 82             # JPEG quality of the stored image
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads", "missing")
+FLOOR_DIR = os.path.join(BASE_DIR, "uploads", "floors")
+MAX_FLOOR_NAME = 40
 
 CATEGORIES = ("water", "food", "medical", "trapped", "other")
 PRIORITY = {"trapped": 0, "medical": 1, "water": 2, "food": 3, "other": 4}
@@ -174,8 +176,20 @@ def init_db():
         cols = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
         if "is_system" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN is_system INTEGER NOT NULL DEFAULT 0")
-        if "muted_until" not in cols:
-            conn.execute("ALTER TABLE users ADD COLUMN muted_until TEXT")
+        for name, ddl in (
+            ("muted_until", "TEXT"),
+            ("floor_id", "INTEGER"),
+            ("pos_x", "REAL"),
+            ("pos_y", "REAL"),
+            ("loc_updated", "TEXT"),
+        ):
+            if name not in cols:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {name} {ddl}")
+
+        rcols = {row[1] for row in conn.execute("PRAGMA table_info(requests)")}
+        for name, ddl in (("floor_id", "INTEGER"), ("pos_x", "REAL"), ("pos_y", "REAL")):
+            if name not in rcols:
+                conn.execute(f"ALTER TABLE requests ADD COLUMN {name} {ddl}")
 
         row = conn.execute("SELECT id FROM users WHERE is_system = 1 LIMIT 1").fetchone()
         if row is None:
@@ -188,9 +202,11 @@ def init_db():
         conn.commit()
     os.chmod(DB_PATH, 0o600)
     os.makedirs(UPLOAD_DIR, exist_ok=True)
+    os.makedirs(FLOOR_DIR, exist_ok=True)
     try:
         os.chmod(os.path.dirname(UPLOAD_DIR), 0o755)
         os.chmod(UPLOAD_DIR, 0o755)
+        os.chmod(FLOOR_DIR, 0o755)
     except OSError:
         pass
 
@@ -329,6 +345,77 @@ def save_photo(storage):
     return name
 
 
+def save_floor_image(storage):
+    """Validate and store a floor-plan image, capped at 1600 px."""
+    if storage is None or not storage.filename:
+        raise ValueError("floor-plan image required")
+    data = storage.read(MAX_PHOTO + 1)
+    if not data:
+        raise ValueError("that image is empty")
+    if len(data) > MAX_PHOTO:
+        raise ValueError("floor plan is larger than 10 MB")
+    if _is_heic(data[:16]):
+        raise ValueError("HEIC isn't supported — upload a JPEG or PNG")
+    if _detect_image(data[:16]) is None:
+        raise ValueError("floor plan must be a JPEG, PNG or WebP image")
+
+    os.makedirs(FLOOR_DIR, exist_ok=True)
+    name = uuid.uuid4().hex + ".jpg"
+    path = os.path.join(FLOOR_DIR, name)
+
+    if Image is None:
+        with open(path, "wb") as fh:
+            fh.write(data)
+    else:
+        try:
+            with Image.open(io.BytesIO(data)) as img:
+                img = ImageOps.exif_transpose(img)
+                if img.mode in ("RGBA", "LA", "P"):
+                    img = img.convert("RGBA")
+                    bg = Image.new("RGB", img.size, (255, 255, 255))
+                    bg.paste(img, mask=img.split()[-1])
+                    img = bg
+                elif img.mode != "RGB":
+                    img = img.convert("RGB")
+                img.thumbnail((1600, 1600), Image.LANCZOS)
+                img.save(path, "JPEG", quality=88, optimize=True)
+        except Exception:
+            raise ValueError("floor plan could not be read — try a JPEG or PNG")
+
+    os.chmod(path, 0o644)
+    return name
+
+
+def floor_rows(conn):
+    return [dict(r) for r in conn.execute(
+        "SELECT id, name, image, created_at FROM floors ORDER BY id ASC"
+    ).fetchall()]
+
+
+def people_locations(conn):
+    cutoff = minutes_ago(5)
+    return [dict(r) for r in conn.execute(
+        """SELECT id, name, room, floor_id, pos_x, pos_y, loc_updated,
+                  CASE WHEN last_seen >= ? THEN 1 ELSE 0 END AS online
+             FROM users
+            WHERE is_system = 0 AND floor_id IS NOT NULL
+                  AND pos_x IS NOT NULL AND pos_y IS NOT NULL
+            ORDER BY id ASC""",
+        (cutoff,),
+    ).fetchall()]
+
+
+def sos_locations(conn):
+    return [dict(r) for r in conn.execute(
+        """SELECT r.id, r.category, r.room, r.floor_id, r.pos_x, r.pos_y,
+                  u.name AS requester
+             FROM requests r JOIN users u ON u.id = r.user_id
+            WHERE r.status != 'done' AND r.floor_id IS NOT NULL
+                  AND r.pos_x IS NOT NULL AND r.pos_y IS NOT NULL
+            ORDER BY r.id ASC"""
+    ).fetchall()]
+
+
 def missing_posts(conn, limit=100, include_resolved=False):
     """Posts plus their community comments, newest first."""
     where = "" if include_resolved else "WHERE p.status != 'found'"
@@ -408,7 +495,7 @@ def limit_body():
         if request.path == "/api/missing":
             return jsonify(error="photo is larger than 12 MB"), 413
         return jsonify(error="payload too large"), 413
-    if request.path != "/api/missing" and length > 32 * 1024:
+    if request.path not in ("/api/missing", "/api/admin/floor") and length > 32 * 1024:
         return jsonify(error="payload too large"), 413
     return None
 
@@ -496,13 +583,18 @@ def api_state():
 
     return jsonify(
         me={"id": user["id"], "name": user["name"], "room": user["room"],
-            "muted_until": user["muted_until"]},
+            "muted_until": user["muted_until"],
+            "floor_id": user["floor_id"], "pos_x": user["pos_x"],
+            "pos_y": user["pos_y"]},
         server_time=stamp,
         online=online,
         messages=[dict(m) for m in messages],
         requests=[dict(r) for r in requests_rows],
         alerts=pending_alerts(conn, user["id"]),
         missing=missing_posts(conn),
+        floors=floor_rows(conn),
+        people=people_locations(conn),
+        sos=sos_locations(conn),
     )
 
 
@@ -533,6 +625,36 @@ def api_message():
     return jsonify(ok=True)
 
 
+@app.post("/api/location")
+def api_location():
+    """A user places themselves on a floor plan (x/y are 0-100 %)."""
+    user = current_user()
+    if user is None:
+        return jsonify(error="not joined"), 401
+
+    data = request.get_json(silent=True) or request.form
+    try:
+        floor_id = int(data.get("floor_id"))
+        x = float(data.get("x"))
+        y = float(data.get("y"))
+    except (TypeError, ValueError):
+        return jsonify(error="bad location"), 400
+    if not (0 <= x <= 100 and 0 <= y <= 100):
+        return jsonify(error="bad location"), 400
+
+    conn = db()
+    if conn.execute("SELECT 1 FROM floors WHERE id = ?", (floor_id,)).fetchone() is None:
+        return jsonify(error="no such floor"), 404
+
+    conn.execute(
+        """UPDATE users SET floor_id = ?, pos_x = ?, pos_y = ?, loc_updated = ?
+            WHERE id = ?""",
+        (floor_id, x, y, now_iso(), user["id"]),
+    )
+    conn.commit()
+    return jsonify(ok=True)
+
+
 @app.post("/api/request")
 def api_request():
     user = current_user()
@@ -547,9 +669,12 @@ def api_request():
 
     conn = db()
     conn.execute(
-        """INSERT INTO requests (user_id, category, room, note, status, created_at)
-           VALUES (?,?,?,?, 'open', ?)""",
-        (user["id"], category, user["room"], note, now_iso()),
+        """INSERT INTO requests
+               (user_id, category, room, note, status, created_at,
+                floor_id, pos_x, pos_y)
+           VALUES (?,?,?,?, 'open', ?, ?, ?, ?)""",
+        (user["id"], category, user["room"], note, now_iso(),
+         user["floor_id"], user["pos_x"], user["pos_y"]),
     )
     conn.commit()
     return jsonify(ok=True)
@@ -598,6 +723,16 @@ def missing_photo(name):
     if not re.fullmatch(r"[a-f0-9]{32}\.(?:jpg|png|webp)", name):
         abort(404)
     resp = send_from_directory(UPLOAD_DIR, name, max_age=31536000)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Content-Disposition"] = "inline"
+    return resp
+
+
+@app.get("/uploads/floors/<path:name>")
+def floor_photo(name):
+    if not re.fullmatch(r"[a-f0-9]{32}\.(?:jpg|png|webp)", name):
+        abort(404)
+    resp = send_from_directory(FLOOR_DIR, name, max_age=31536000)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Content-Disposition"] = "inline"
     return resp
@@ -777,6 +912,7 @@ def api_admin_state():
 
     users = [dict(r) for r in conn.execute(
         """SELECT id, name, room, last_seen, muted_until,
+                  floor_id, pos_x, pos_y, loc_updated,
                   CASE WHEN last_seen >= ? THEN 1 ELSE 0 END AS online
              FROM users
             WHERE is_system = 0
@@ -787,7 +923,7 @@ def api_admin_state():
 
     requests_rows = [dict(r) for r in conn.execute(
         """SELECT r.id, r.category, r.room, r.note, r.status,
-                  r.created_at, r.taken_at,
+                  r.created_at, r.taken_at, r.floor_id, r.pos_x, r.pos_y,
                   u.name AS requester, t.name AS taker
              FROM requests r
              JOIN users u ON u.id = r.user_id
@@ -852,6 +988,9 @@ def api_admin_state():
         messages=messages,
         alerts=alerts,
         missing=missing_posts(conn, limit=200, include_resolved=True),
+        floors=floor_rows(conn),
+        people=people_locations(conn),
+        sos=sos_locations(conn),
     )
 
 
@@ -936,6 +1075,47 @@ def api_admin_timeout(user_id):
     conn.execute("UPDATE users SET muted_until = ? WHERE id = ?", (until, user_id))
     conn.commit()
     return jsonify(ok=True, muted_until=until, name=target["name"], minutes=minutes)
+
+
+@app.post("/api/admin/floor")
+@admin_api_required
+def api_admin_floor_create():
+    name = clean(request.form.get("name"), MAX_FLOOR_NAME)
+    if not name:
+        return jsonify(error="floor name required"), 400
+    try:
+        image = save_floor_image(request.files.get("image"))
+    except ValueError as exc:
+        return jsonify(error=str(exc)), 400
+
+    conn = db()
+    cur = conn.execute(
+        "INSERT INTO floors (name, image, created_at) VALUES (?,?,?)",
+        (name, image, now_iso()),
+    )
+    conn.commit()
+    return jsonify(ok=True, id=cur.lastrowid, name=name, image=image)
+
+
+@app.post("/api/admin/floor/<int:floor_id>/delete")
+@admin_api_required
+def api_admin_floor_delete(floor_id):
+    conn = db()
+    row = conn.execute("SELECT image FROM floors WHERE id = ?", (floor_id,)).fetchone()
+    if row is None:
+        return jsonify(error="no such floor"), 404
+
+    conn.execute(
+        "UPDATE users SET floor_id=NULL, pos_x=NULL, pos_y=NULL WHERE floor_id=?",
+        (floor_id,),
+    )
+    conn.execute("DELETE FROM floors WHERE id = ?", (floor_id,))
+    conn.commit()
+    try:
+        os.unlink(os.path.join(FLOOR_DIR, row["image"]))
+    except OSError:
+        pass
+    return jsonify(ok=True)
 
 
 @app.post("/api/admin/missing/<int:post_id>/comment")

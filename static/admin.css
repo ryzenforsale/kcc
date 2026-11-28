@@ -326,3 +326,56 @@
   .stat-val { font-size: 18px; }
   .stat-label { font-size: 10px; }
 }
+
+/* floor-plan upload */
+.floor-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+.floor-form-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.floor-form-row input[type="text"],
+.floor-form-row input:not([type]) {
+  flex: 1;
+  min-width: 160px;
+}
+.floor-form input {
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 14px;
+}
+.floor-form input[type="file"] { font-size: 13px; padding: 7px; }
+.floor-form button {
+  padding: 10px;
+  border-radius: 10px;
+  border: 0;
+  font-weight: 700;
+}
+.floor-list { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.floor-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 11px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.floor-row-name { font-weight: 600; }
+.floor-del {
+  margin-left: auto;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid #7a2226;
+  background: #2a1113;
+  color: #ff9a9d;
+  font-size: 12px;
+}

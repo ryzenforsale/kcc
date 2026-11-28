@@ -19,6 +19,7 @@
   <nav class="subtabs" id="subtabs">
     <button data-sub="people" class="active">👥 People</button>
     <button data-sub="sos">🆘 SOS</button>
+    <button data-sub="map">🗺️ Map</button>
     <button data-sub="missing">🔎 Missing</button>
     <button data-sub="chat">💬 Chat</button>
     <button data-sub="alert">📢 Alert</button>
@@ -30,6 +31,32 @@
 
   <section id="sub-sos" class="sub">
     <div id="sos" class="alist"></div>
+  </section>
+
+  <section id="sub-map" class="sub">
+    <form id="floor-form" class="floor-form">
+      <div class="floor-form-row">
+        <input id="floor-name" maxlength="40" placeholder="Floor name (e.g. Ground, Floor 2)" required>
+        <input id="floor-image" type="file" accept="image/*" required>
+      </div>
+      <button type="submit" class="btn-primary">Upload floor plan</button>
+    </form>
+    <div id="floor-list" class="floor-list"></div>
+    <div class="map-head">
+      <span>Live positions — tap a floor tab to view</span>
+      <span id="amap-count" class="pill">0 here</span>
+    </div>
+    <div id="amap-floors" class="map-floors"></div>
+    <div id="amap-stage" class="map-stage">
+      <img id="amap-img" alt="Floor plan" class="hidden">
+      <div id="amap-pins" class="map-pins"></div>
+      <div id="amap-empty" class="map-empty">No floor plans yet. Upload one above.</div>
+    </div>
+    <div class="map-legend">
+      <span><i class="lg on"></i> Online</span>
+      <span><i class="lg off"></i> Offline</span>
+      <span><i class="lg sos"></i> SOS</span>
+    </div>
   </section>
 
   <section id="sub-missing" class="sub">

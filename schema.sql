@@ -2,6 +2,14 @@
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
+-- Floor plans uploaded by a warden (image lives in uploads/floors/)
+CREATE TABLE IF NOT EXISTS floors (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT    NOT NULL,
+    image       TEXT    NOT NULL,
+    created_at  TEXT    NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     token       TEXT    NOT NULL UNIQUE,
@@ -10,7 +18,11 @@ CREATE TABLE IF NOT EXISTS users (
     created_at  TEXT    NOT NULL,
     last_seen   TEXT    NOT NULL,
     is_system   INTEGER NOT NULL DEFAULT 0,
-    muted_until TEXT                       -- UTC ISO time; NULL/past = can chat
+    muted_until TEXT,                      -- UTC ISO time; NULL/past = can chat
+    floor_id    INTEGER REFERENCES floors(id),
+    pos_x       REAL,                      -- 0-100 % across the floor plan
+    pos_y       REAL,                      -- 0-100 % down the floor plan
+    loc_updated TEXT
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -32,7 +44,10 @@ CREATE TABLE IF NOT EXISTS requests (
     taken_at    TEXT,
     done_by     INTEGER REFERENCES users(id),
     done_at     TEXT,
-    created_at  TEXT    NOT NULL
+    created_at  TEXT    NOT NULL,
+    floor_id    INTEGER REFERENCES floors(id),   -- location snapshot at request time
+    pos_x       REAL,
+    pos_y       REAL
 );
 CREATE INDEX IF NOT EXISTS idx_requests_status ON requests(status);
 

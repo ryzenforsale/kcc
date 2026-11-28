@@ -12,7 +12,7 @@ Print this. Glance at it before you present.
 | Client code | ~400 lines user JS + ~290 lines admin JS |
 | Framework | Flask 3.1.1 on Python 3.13 |
 | Database | SQLite, WAL mode, 8 tables |
-| Routes | 25 HTTP endpoints |
+| Routes | 29 HTTP endpoints |
 | Tables | 8 |
 | Poll interval | 2 seconds |
 | Alert re-delivery window | 20 minutes |
@@ -37,12 +37,14 @@ Print this. Glance at it before you present.
 
 ---
 
-## The 8 tables
+## The 9 tables
 
 ```
-users(id, token UNIQUE, name, room, created_at, last_seen, is_system, muted_until)
+users(id, token UNIQUE, name, room, created_at, last_seen, is_system, muted_until,
+      floor_id FK, pos_x, pos_y, loc_updated)
+floors(id, name, image, created_at)
 messages(id, user_id FK, body, created_at)
-requests(id, user_id FK, category, room, note, status, taken_by, taken_at, done_by, done_at, created_at)
+requests(id, user_id FK, category, room, note, status, taken_by, taken_at, done_by, done_at, created_at, floor_id, pos_x, pos_y)
 announcements(id, kind, message, duration_ms, created_at, created_by)
 announcement_seen(id, announcement_id, user_id, seen_at, UNIQUE(aid,uid))
 announcement_responses(id, announcement_id, user_id, answer, created_at, UNIQUE(aid,uid))
@@ -53,11 +55,11 @@ missing_comments(id, post_id FK, user_id FK, body, created_at)
 
 ---
 
-## 25 routes
+## 29 routes
 
-**User:** `GET /` · `GET/POST /join` · `GET /api/state` · `POST /api/message` · `POST /api/request` · `POST /api/request/<id>/take` · `POST /api/request/<id>/done` · `POST /api/alert/<id>/seen` · `POST /api/alert/<id>/respond` · `POST /api/missing` · `POST /api/missing/<id>/comment` · `GET /uploads/missing/<file>` · `GET /health`
+**User:** `GET /` · `GET/POST /join` · `GET /api/state` · `POST /api/message` · `POST /api/location` · `POST /api/request` · `POST /api/request/<id>/take` · `POST /api/request/<id>/done` · `POST /api/alert/<id>/seen` · `POST /api/alert/<id>/respond` · `POST /api/missing` · `POST /api/missing/<id>/comment` · `GET /uploads/missing/<file>` · `GET /uploads/floors/<file>` · `GET /health`
 
-**Admin:** `GET/POST /admin/login` · `GET /admin/logout` · `GET /admin` · `GET /api/admin/state` · `POST /api/admin/announce` · `POST /api/admin/chat` · `POST /api/admin/request/<id>/done` · `POST /api/admin/missing/<id>/comment` · `POST /api/admin/missing/<id>/found` · `POST /api/admin/user/<id>/timeout`
+**Admin:** `GET/POST /admin/login` · `GET /admin/logout` · `GET /admin` · `GET /api/admin/state` · `POST /api/admin/announce` · `POST /api/admin/chat` · `POST /api/admin/request/<id>/done` · `POST /api/admin/missing/<id>/comment` · `POST /api/admin/missing/<id>/found` · `POST /api/admin/user/<id>/timeout` · `POST /api/admin/floor` · `POST /api/admin/floor/<id>/delete`
 
 ---
 
@@ -76,6 +78,7 @@ missing_comments(id, post_id FK, user_id FK, body, created_at)
 11. **"How do photos work?"** - The phone downscales before upload, the server accepts up to 10 MB, checks the magic bytes, re-encodes with Pillow to a 1000 px JPEG (~200 KB, EXIF/GPS stripped), stores a random-named file under `uploads/missing/`, and the DB keeps only the filename. Lazy-loaded thumbnails.
 12. **"What stops a malicious upload?"** - Magic-byte allowlist (JPEG/PNG/WebP only), no SVG, random 32-hex filenames, `X-Content-Type-Options: nosniff`, and a 10 MB request cap. Pillow re-encodes every image, so stored files are always clean JPEGs.
 13. **"How do you stop chat spam?"** — Wardens mute a user from the People tab (1 min–1 h). The timeout is a `muted_until` timestamp on the user row; the server rejects `POST /api/message` with **403** while it is in the future, so it cannot be bypassed by reloading. The phone shows a live countdown and disables the composer.
+14. **"How do you locate people without GPS?"** — The warden uploads a floor-plan image per floor. Each phone taps its spot, stored as `(floor_id, pos_x, pos_y)` percentages, and every client renders the same pins. SOS requests snapshot the pin at creation, so the console shows a red SOS marker even if the person stops responding.
 
 ---
 

@@ -38,11 +38,31 @@
     </div>
     <div id="missing-feed" class="missing-feed"></div>
   </section>
+
+  <section id="tab-map" class="tab">
+    <div class="map-head">
+      <span id="map-hint">Pick your floor, then tap your spot.</span>
+      <span id="map-count" class="pill">0 here</span>
+    </div>
+    <div id="map-floors" class="map-floors"></div>
+    <div id="map-stage" class="map-stage">
+      <img id="map-img" alt="Floor plan" class="hidden">
+      <div id="map-pins" class="map-pins"></div>
+      <div id="map-empty" class="map-empty">No floor plans yet. A warden can upload one.</div>
+    </div>
+    <div class="map-legend">
+      <span><i class="lg me"></i> You</span>
+      <span><i class="lg on"></i> Online</span>
+      <span><i class="lg off"></i> Offline</span>
+      <span><i class="lg sos"></i> SOS</span>
+    </div>
+  </section>
 </main>
 
 <nav class="tabs">
   <button data-tab="chat" class="active">💬 Chat</button>
   <button data-tab="help">🆘 Help</button>
+  <button data-tab="map">🗺️ Map</button>
   <button data-tab="missing">🔎 Missing</button>
 </nav>
 

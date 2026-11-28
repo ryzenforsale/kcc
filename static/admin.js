@@ -371,6 +371,104 @@ function missingAdminCard(p, draft) {
   return card;
 }
 
+/* ------------------------------------------------------------------- map */
+
+let amapFloorId = null;
+let amapImgSrc = "";
+
+function renderFloorList(floors) {
+  const box = $("#floor-list");
+  if (!box) return;
+  box.textContent = "";
+  if (!floors.length) {
+    box.append(el("div", "empty", "No floor plans uploaded yet."));
+    return;
+  }
+  for (const f of floors) {
+    const row = el("div", "floor-row");
+    row.append(el("span", "floor-row-name", f.name));
+    const del = el("button", "floor-del", "Delete");
+    del.addEventListener("click", async () => {
+      if (!window.confirm(`Delete floor plan "${f.name}"?`)) return;
+      const ok = await post(`/api/admin/floor/${f.id}/delete`);
+      if (ok) toast("Floor deleted");
+    });
+    row.append(del);
+    box.append(row);
+  }
+}
+
+function renderMap(floors, people, sos) {
+  const stage = $("#amap-stage");
+  if (!stage) return;
+  const tabs = $("#amap-floors");
+  const img = $("#amap-img");
+  const pins = $("#amap-pins");
+  const empty = $("#amap-empty");
+  const count = $("#amap-count");
+
+  if (!floors || !floors.length) {
+    if (tabs) tabs.textContent = "";
+    if (img) { img.classList.add("hidden"); img.removeAttribute("src"); }
+    if (pins) pins.textContent = "";
+    if (empty) empty.classList.remove("hidden");
+    if (count) count.textContent = "0 here";
+    amapImgSrc = "";
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+
+  if (amapFloorId === null || !floors.some((f) => f.id === amapFloorId)) {
+    amapFloorId = floors[0].id;
+  }
+
+  if (tabs) {
+    tabs.textContent = "";
+    for (const f of floors) {
+      const here = (people || []).filter((p) => p.floor_id === f.id).length;
+      const btn = el("button", "map-floor" + (f.id === amapFloorId ? " active" : ""),
+        f.name + (here ? ` (${here})` : ""));
+      btn.addEventListener("click", () => {
+        amapFloorId = f.id;
+        renderMap(floors, people, sos);
+      });
+      tabs.append(btn);
+    }
+  }
+
+  const floor = floors.find((f) => f.id === amapFloorId);
+  const src = "/uploads/floors/" + floor.image;
+  if (img && src !== amapImgSrc) {
+    amapImgSrc = src;
+    img.src = src;
+    img.classList.remove("hidden");
+  }
+
+  if (pins) {
+    pins.textContent = "";
+    const onFloor = (people || []).filter((p) => p.floor_id === amapFloorId);
+    for (const p of onFloor) {
+      const pin = el("div", "map-pin " + (p.online ? "on" : "off"));
+      pin.style.left = p.pos_x + "%";
+      pin.style.top = p.pos_y + "%";
+      pin.title = p.name + " · Rm " + p.room;
+      pin.append(el("span", "dot"));
+      pin.append(el("span", "tag", p.name));
+      pins.append(pin);
+    }
+    for (const s of (sos || []).filter((s) => s.floor_id === amapFloorId)) {
+      const pin = el("div", "map-pin sos");
+      pin.style.left = s.pos_x + "%";
+      pin.style.top = s.pos_y + "%";
+      pin.title = "SOS · " + s.requester + " · Rm " + s.room;
+      pin.append(el("span", "dot"));
+      pin.append(el("span", "tag", "🆘 " + s.requester));
+      pins.append(pin);
+    }
+    if (count) count.textContent = onFloor.length + " here";
+  }
+}
+
 async function post(url, payload) {
   try {
     const res = await fetch(url, {
@@ -401,6 +499,8 @@ async function poll() {
     renderPeople(d.users);
     renderSos(d.requests);
     renderMissing(d.missing || []);
+    renderFloorList(d.floors || []);
+    renderMap(d.floors || [], d.people || [], d.sos || []);
     renderChat(d.messages);
     renderAlerts(d.alerts);
 
@@ -428,6 +528,41 @@ document.addEventListener("DOMContentLoaded", () => {
   if (!$("#stats")) return; // not the admin page
 
   initTabs();
+
+  const floorForm = $("#floor-form");
+  if (floorForm) {
+    floorForm.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const name = $("#floor-name").value.trim();
+      const file = $("#floor-image").files && $("#floor-image").files[0];
+      if (!name || !file) { toast("Name and image required"); return; }
+
+      const fd = new FormData();
+      fd.append("name", name);
+      fd.append("image", file);
+      const btn = floorForm.querySelector('button[type="submit"]');
+      if (btn) { btn.disabled = true; btn.textContent = "Uploading…"; }
+      try {
+        const res = await fetch("/api/admin/floor", { method: "POST", body: fd });
+        if (!res.ok) {
+          let msg = "Upload failed";
+          try {
+            const data = await res.json();
+            if (data && data.error) msg = data.error;
+          } catch (_) { /* keep default */ }
+          toast(msg);
+          return;
+        }
+        floorForm.reset();
+        toast("Floor plan uploaded");
+        poll();
+      } catch (_) {
+        toast("Upload failed — check the connection");
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Upload floor plan"; }
+      }
+    });
+  }
 
   const chatForm = $("#achat-form");
   if (chatForm) {

@@ -540,6 +540,99 @@ function closeLightbox() {
   if (img) img.removeAttribute("src");
 }
 
+/* ------------------------------------------------------------------- map */
+
+let mapFloorId = null;
+let mapImgSrc = "";
+
+function renderMap(floors, people, sos, me) {
+  const stage = $("#map-stage");
+  if (!stage) return;
+  const tabs = $("#map-floors");
+  const img = $("#map-img");
+  const pins = $("#map-pins");
+  const empty = $("#map-empty");
+  const count = $("#map-count");
+  const hint = $("#map-hint");
+
+  if (!floors || !floors.length) {
+    if (tabs) tabs.textContent = "";
+    if (img) { img.classList.add("hidden"); img.removeAttribute("src"); }
+    if (pins) pins.textContent = "";
+    if (empty) empty.classList.remove("hidden");
+    if (count) count.textContent = "0 here";
+    mapImgSrc = "";
+    return;
+  }
+  if (empty) empty.classList.add("hidden");
+
+  if (mapFloorId === null || !floors.some((f) => f.id === mapFloorId)) {
+    const own = me && me.floor_id && floors.some((f) => f.id === me.floor_id);
+    mapFloorId = own ? me.floor_id : floors[0].id;
+  }
+
+  if (tabs) {
+    tabs.textContent = "";
+    for (const f of floors) {
+      const here = (people || []).filter((p) => p.floor_id === f.id).length;
+      const btn = el("button", "map-floor" + (f.id === mapFloorId ? " active" : ""),
+        f.name + (here ? ` (${here})` : ""));
+      btn.addEventListener("click", () => {
+        mapFloorId = f.id;
+        renderMap(floors, people, sos, me);
+      });
+      tabs.append(btn);
+    }
+  }
+
+  const floor = floors.find((f) => f.id === mapFloorId);
+  const src = "/uploads/floors/" + floor.image;
+  if (img && src !== mapImgSrc) {
+    mapImgSrc = src;
+    img.src = src;
+    img.classList.remove("hidden");
+  }
+
+  if (pins) {
+    pins.textContent = "";
+    const onFloor = (people || []).filter((p) => p.floor_id === mapFloorId);
+    for (const p of onFloor) {
+      const mine = me && p.id === me.id;
+      const pin = el("div", "map-pin " + (mine ? "me " : "") + (p.online ? "on" : "off"));
+      pin.style.left = p.pos_x + "%";
+      pin.style.top = p.pos_y + "%";
+      pin.title = p.name + " · Rm " + p.room;
+      pin.append(el("span", "dot"));
+      pin.append(el("span", "tag", mine ? "You" : p.name));
+      pins.append(pin);
+    }
+    for (const s of (sos || []).filter((s) => s.floor_id === mapFloorId)) {
+      const pin = el("div", "map-pin sos");
+      pin.style.left = s.pos_x + "%";
+      pin.style.top = s.pos_y + "%";
+      pin.title = "SOS · " + s.requester + " · Rm " + s.room;
+      pin.append(el("span", "dot"));
+      pin.append(el("span", "tag", "🆘 " + s.requester));
+      pins.append(pin);
+    }
+    if (count) count.textContent = onFloor.length + " here";
+    if (hint) hint.textContent = "Tap the map to move your pin on " + floor.name + ".";
+  }
+}
+
+async function setMyLocation(floorId, x, y) {
+  try {
+    const res = await fetch("/api/location", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ floor_id: floorId, x, y }),
+    });
+    return res.ok;
+  } catch (_) {
+    return false;
+  }
+}
+
 /* ------------------------------------------------------------------ state */
 
 async function poll() {
@@ -559,6 +652,7 @@ async function poll() {
     if (data.messages.length) appendMessages(data.messages);
     renderRequests(data.requests);
     renderMissing(data.missing || []);
+    renderMap(data.floors || [], data.people || [], data.sos || [], data.me);
     handleAlerts(data.alerts || []);
 
     const online = $("#online-count");
@@ -776,6 +870,21 @@ document.addEventListener("DOMContentLoaded", () => {
           }
           return null;
         });
+    });
+  }
+  const mapStage = $("#map-stage");
+  if (mapStage) {
+    mapStage.addEventListener("click", async (ev) => {
+      const img = $("#map-img");
+      if (!mapFloorId || !img || img.classList.contains("hidden")) return;
+      const rect = img.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const x = ((ev.clientX - rect.left) / rect.width) * 100;
+      const y = ((ev.clientY - rect.top) / rect.height) * 100;
+      if (x < 0 || x > 100 || y < 0 || y > 100) return;
+      const ok = await setMyLocation(mapFloorId, x, y);
+      if (ok) { toast("Location updated"); poll(); }
+      else toast("Could not update location");
     });
   }
   const lightbox = $("#lightbox");
